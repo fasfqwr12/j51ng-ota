@@ -1,4 +1,4 @@
-import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs?v=3";
+import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs?v=4";
 
 /* 测距板既有布局不动；状态、散点和表格都来自一次完整快照。 */
 export function bindEchoPanel(reader) {
@@ -23,18 +23,26 @@ export function bindEchoPanel(reader) {
     const dots = frames.map(f => {
       const px = x(f.timeMs);
       const mark = f.windowMs ? `<path d="M${px} 18V116" stroke="#ac5522" stroke-dasharray="4 3"><title>锁定：${f.timeMs} ms，${f.windowMs} ms 窗</title></path>` : "";
-      if (!f.peaks.length) return `${mark}<circle cx="${px}" cy="120" r="3" fill="currentColor" opacity=".5"><title>${f.timeMs} ms ${f.candidate ? "有诊断候选，见表" : "空帧"}</title></circle>`;
+      if (!f.peaks.length) return `${mark}<circle cx="${px}" cy="120" r="3" fill="currentColor" opacity=".5"><title>${f.timeMs} ms ${f.candidate || f.refine ? "采测诊断见表" : "空帧"}</title></circle>`;
       return mark + f.peaks.map((p, i) => `<circle cx="${px}" cy="${y(value(p))}" r="4" fill="${colors[i]}"><title>${f.timeMs} ms · 峰${i+1} · ${meters(p)} m · SNR ${p.snr} · Engy ${p.engy}</title></circle>`).join("");
     }).join("");
     $("Plot").innerHTML = `<svg viewBox="0 0 640 150" role="img" aria-label="逐帧回波散点图"><g fill="currentColor" font-size="12">${grid}${dots}<text x="59" y="138">0 ms</text>${last ? `<text x="596" y="138" text-anchor="end">${last} ms</text>` : ""}</g></svg>`;
   }
-  function diagCells(d, candidate) {
+  function diagCells(d, source) {
     if (!d) return "<td>—</td>".repeat(4);
     const rules = trace?.rules;
     const scope = rules?.kind === "3stage"
       ? (d.stop === 2 && d.rangeCase >= 1 && d.rangeCase <= 3 ? `S${d.rangeCase - 1} 命中 · ` : "")
       : (d.rangeCase ? `档 ${d.rangeCase} · ` : "");
-    return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages, rules)}</td><td>${echoStageName(candidate?.stage ?? d.source, rules)}</td><td>${scope}${echoStopName(d.stop, rules)}</td>`;
+    return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages, rules)}</td><td>${source ?? echoStageName(d.source, rules)}</td><td>${scope}${echoStopName(d.stop, rules)}</td>`;
+  }
+  function tableRows(f) {
+    const rules = trace?.rules;
+    const entries = f.peaks.map((p, i) => ({p, label:i+1}));
+    if (f.candidate) entries.push({p:f.candidate, label:rules?.candidateV === 2 && f.candidate.stage === 3 ? "S0 预扫候选" : "候选（本帧无结果）", source:echoStageName(f.candidate.stage, rules)});
+    if (f.refine) entries.push({p:f.refine.cm ? f.refine : null, label:f.refine.cm ? "S0 复测候选" : "S0 复测无峰", source:"3 S0 复测"});
+    if (!entries.length) entries.push({p:null, label:"空"});
+    return entries.map(({p,label,source}) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${label}</td><td>${p ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${f.windowMs ? f.windowMs + " ms" : "—"}</td>${diagCells(f.diag, source)}</tr>`).join("");
   }
   function render() {
     const frames = trace?.frames || [], all = frames.flatMap(f => f.peaks);
@@ -46,13 +54,13 @@ export function bindEchoPanel(reader) {
     const rules = trace?.rules;
     $("Rules").hidden = !rules;
     $("RulesText").textContent = !rules ? "" : rules.kind === "3stage" ?
-      `长按三段跳扫：` + (rules.stageT[0] === 0 ? `S0 无屏蔽预扫 2×256 发，近档复测（30 V，上限 ${rules.stageCap[0]} 发）→ ` : `S0 阈值 ${rules.stageT[0]}／${rules.stageCap[0]} 发（160 m，16 V）→ `) +
+      `长按三段跳扫：` + (rules.stageT[0] === 0 ? `S0 无屏蔽预扫 2×256 发${rules.candidateV === 2 ? "，峰不足按需补扫后按 TOF 选近档复测" : "，近档复测"}（30 V，上限 ${rules.stageCap[0]} 发）→ ` : `S0 阈值 ${rules.stageT[0]}／${rules.stageCap[0]} 发（160 m，16 V）→ `) +
       `S1 阈值 ${rules.stageT[1]}／${rules.stageCap[1]} 发（650 m，${rules.s1Vld / 1000} V）→ ` +
       `S2 阈值 ${rules.stageT[2]}／${rules.stageCap[2]} 发（1500 m，36 V）。每段 ${rules.div} 批，` +
       `按 SNR 判定的段达标即结束；有跳段闸门的段，第 2、4 批判弱则跳段。未达标不代表没有候选峰。` +
       `近探 ${rules.nearCm / 100} m 内且 Engy > ${rules.nearEngy} 直接出结果。` +
       `短按仍是原来的预扫＋五档主扫，并保留复扫／增强。` +
-      (rules.candidateV === 1 ? `无结果帧的候选为未补偿真峰，只供排查，不参与锁旗。` : "") :
+      (rules.candidateV ? `无结果帧的候选为未补偿真峰，只供排查，不参与锁旗。` : "") :
       `1 近探：距离 < ${rules.nearCm / 100} m 且 Engy > ${rules.nearEngy} → 2 近距细扫。` +
       `3 预扫：峰数门槛 ≥ ${rules.pilotPeaks}；长按到预扫预算即进主扫。` +
       `4 主扫：多峰（≥ ${rules.pilotPeaks}）或首峰 SNR > ${rules.strongSnr}；` +
@@ -62,8 +70,8 @@ export function bindEchoPanel(reader) {
       `4 有峰的剩余档；5 预扫无峰。5 复扫／6 增强：长按关闭，短按仍按原规则（增强距离门槛 ${rules.enhanceM} m）。`;
     $("Table").hidden = !frames.length;
     csv.disabled = !frames.length;
-    $("Stats").textContent = frames.length ? `${frames.length} 帧 · ${frames.filter(f=>!f.peaks.length && !f.candidate).length} 空帧 · ${all.length} 结果峰${rules?.candidateV === 1 ? ` · ${frames.filter(f=>f.candidate).length} 候选帧` : ""} · ${frames.some(f=>f.windowMs) ? "有锁定" : "未锁定"}｜距离 ${range("cm", 100)} m · SNR ${range("snr")} · Engy ${range("engy")}` : "";
-    $("Rows").innerHTML = frames.map(f => (f.peaks.length ? f.peaks : [f.candidate ?? null]).map((p, i) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${f.candidate ? "候选（本帧无结果）" : p ? i+1 : "空"}</td><td>${p ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${f.windowMs ? f.windowMs + " ms" : "—"}</td>${diagCells(f.diag, f.candidate)}</tr>`).join("")).join("");
+    $("Stats").textContent = frames.length ? `${frames.length} 帧 · ${frames.filter(f=>!f.peaks.length && !f.candidate && !f.refine).length} 空帧 · ${all.length} 结果峰${rules?.candidateV ? ` · ${frames.filter(f=>f.candidate || f.refine).length} 诊断帧` : ""} · ${frames.some(f=>f.windowMs) ? "有锁定" : "未锁定"}｜距离 ${range("cm", 100)} m · SNR ${range("snr")} · Engy ${range("engy")}` : "";
+    $("Rows").innerHTML = frames.map(tableRows).join("");
     plot();
   }
   field.addEventListener("change", plot);

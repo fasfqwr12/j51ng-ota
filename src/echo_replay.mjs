@@ -27,7 +27,7 @@ function decodePage(bytes, index, metaRules) {
         stageT:[v.getUint16(16), v.getUint16(18), v.getUint16(20)],
         stageCap:[v.getUint16(22), v.getUint16(24), v.getUint16(26)],
         s1Vld:v.getUint16(28), div:bytes[30] };
-      if (bytes[31] === 1) rules.candidateV = 1;
+      if (bytes[31] === 1 || bytes[31] === 2) rules.candidateV = bytes[31];
     } else if (bytes[11] === DIAG_META) {
       rules = { kind:"pilot",
         nearCm:v.getUint16(12), nearEngy:v.getUint16(14), minShots:v.getUint16(16),
@@ -51,6 +51,12 @@ function decodePage(bytes, index, metaRules) {
   if (metaRules?.candidateV === 1 && extended && !peaks.length && bytes[28] >= 1 && bytes[28] <= 3) {
     const cm = v.getUint32(14);
     if (cm) row.candidate = { cm, snr:v.getUint16(21), engy:v.getUint16(23), stage:bytes[28] };
+  }
+  if (metaRules?.candidateV === 2 && extended && !peaks.length) {
+    const entry = v.getUint16(14), fine = v.getUint16(23);
+    const stage = entry >> 14, cm = entry & 0x3fff;
+    if (stage && cm) row.candidate = { cm, stage, snr:v.getUint16(16), engy:v.getUint16(21) };
+    if (fine & 0x8000) row.refine = { cm:fine & 0x3fff, snr:v.getUint16(28), engy:v.getUint16(30) };
   }
   return row;
 }
@@ -135,13 +141,15 @@ export function echoStopName(stop, rules) {
 export function echoCsv({ generation, frames, rules }) {
   const base = "generation,frame,time_ms,peak,distance_m,snr_raw,engy_raw,lock_window_ms";
   const extra = ",scan_ms,stages_mask,peak_source_stage,main_case,scan_stop";
-  const candidates = rules?.candidateV === 1;
+  const candidates = !!rules?.candidateV, refined = rules?.candidateV === 2;
   const more = ",candidate_source_stage,candidate_raw_distance_m,candidate_snr_raw,candidate_engy_raw";
-  const lines = [base + (rules ? extra : "") + (candidates ? more : "")];
-  for (const {index, timeMs, peaks, windowMs, diag, candidate} of frames) {
+  const fine = ",s0_refine_decoded,s0_refine_raw_distance_m,s0_refine_snr_raw,s0_refine_engy_raw";
+  const lines = [base + (rules ? extra : "") + (candidates ? more : "") + (refined ? fine : "")];
+  for (const {index, timeMs, peaks, windowMs, diag, candidate, refine} of frames) {
     const prefix = `${generation},${index + 1},${timeMs}`;
     const suffix = (rules ? `,${diag.scanMs},${diag.stages},${diag.source},${diag.rangeCase},${diag.stop}` : "") +
-      (candidates ? (candidate ? `,${candidate.stage},${(candidate.cm / 100).toFixed(2)},${candidate.snr},${candidate.engy}` : ",,,,") : "");
+      (candidates ? (candidate ? `,${candidate.stage},${(candidate.cm / 100).toFixed(2)},${candidate.snr},${candidate.engy}` : ",,,,") : "") +
+      (refined ? (refine?.cm ? `,1,${(refine.cm / 100).toFixed(2)},${refine.snr},${refine.engy}` : refine ? ",1,,," : ",,,,") : "");
     if (!peaks.length) lines.push(`${prefix},,,,,${windowMs}${suffix}`);
     else peaks.forEach((p, i) => lines.push(`${prefix},${i + 1},${(p.cm / 100).toFixed(2)},${p.snr},${p.engy},${windowMs}${suffix}`));
   }
