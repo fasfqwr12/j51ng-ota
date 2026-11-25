@@ -2,7 +2,36 @@
 export const ECHO_READ = 0x2a, ECHO_DATA = 0x2b;
 const META = 0xff, PAGE_SIZE = 32, PART_SIZE = 10, MAX_FRAMES = 41;
 const windows = [0, 300, 1000, 2000];
-const TWO_PT_DIAG = 0x29;
+const TWO_PT_DIAG = 0x29, TWO_PT_RAW = 0x2a, FLAG_DIAG = 0x2b;
+
+function decodeRawPage(bytes, index) {
+  if (bytes.length !== PAGE_SIZE || bytes[0] !== 0xec || bytes[1] !== index ||
+      (index === FLAG_DIAG && bytes[2] !== 1)) throw new Error("测距原始诊断页格式或版本不匹配");
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const f = at => { const x = v.getFloat32(at); return Number.isFinite(x) ? x : null; };
+  if (index === FLAG_DIAG) {
+    if (!(bytes[3] & 0x80)) return null;
+    const ok = !!(bytes[3] & 1);
+    const meas = ok ? [f(8), f(12)] : null;
+    return { seq:v.getUint16(4), failures:v.getUint16(6), ok, locked:!!(bytes[3] & 2), dip:!!(bytes[3] & 4), meas,
+      ui:[0, 2].map((shift, i) => {
+        const state = (bytes[16] >> shift) & 3;
+        return {state, value:state === 3 ? meas?.[i] ?? null : null};
+      }) };
+  }
+  const seq = v.getUint16(2);
+  if (!seq) return null;
+  const a = [4, 8, 12].map(f), b = [16, 20, 24].map(f);
+  let recalc = null;
+  if ([...a, ...b].every(x => x !== null)) {
+    const rad = Math.PI / 180, ha = a[0] * Math.cos(a[1]*rad), hb = b[0] * Math.cos(b[1]*rad);
+    const yaw = (b[2] - a[2]) * rad, h = b[0]*Math.sin(b[1]*rad) - a[0]*Math.sin(a[1]*rad);
+    /* 坐标差直接求模，避免两个大数相减；不替换主控结果。 */
+    const hd = Math.hypot(ha - hb*Math.cos(yaw), hb*Math.sin(yaw));
+    recalc = {distance:Math.hypot(hd,h), h, angle:Math.atan2(h,hd)/rad};
+  }
+  return {seq, a, b, horizontalSq:f(28), recalc};
+}
 
 export function decodeTwoPtDiag(bytes) {
   if (bytes.length !== PAGE_SIZE || bytes[0] !== 0xec || bytes[1] !== TWO_PT_DIAG || bytes[2] !== 1) {
@@ -125,7 +154,11 @@ export function createEchoReader(send, { timeoutMs = 3500, totalMs = 45000, retr
       }
       waiting = { id, mask: 0, page: new Uint8Array(PAGE_SIZE), finish };
       Promise.resolve().then(() => send(Uint8Array.of(id & 255, id >> 8, index))).catch(finish);
-    }).then(bytes => index === TWO_PT_DIAG ? decodeTwoPtDiag(bytes) : decodePage(bytes, index, rules));
+    }).then(bytes => {
+      if (index === TWO_PT_DIAG) return decodeTwoPtDiag(bytes);
+      if (index === TWO_PT_RAW || index === FLAG_DIAG) return decodeRawPage(bytes, index);
+      return decodePage(bytes, index, rules);
+    });
   }
   async function fetchPage(index, deadline, rules, waitingStatus, validate = () => {}) {
     for (let attempt = 0; ; ++attempt) {
@@ -191,16 +224,24 @@ export function createEchoReader(send, { timeoutMs = 3500, totalMs = 45000, retr
       throw e;
     } finally { active = false; }
   }
-  async function readTwoPt() {
+  async function readDiag(index, raw = false) {
     if (active) throw new Error("正在读取诊断或回波，请等本次读取结束。");
     active = true;
     try {
-      return await fetchPage(TWO_PT_DIAG, Date.now() + totalMs, undefined, () => {});
-    } finally {
-      active = false;
-    }
+      const deadline = Date.now() + totalMs;
+      const page = i => fetchPage(i, deadline, undefined, () => {});
+      const result = await page(index);
+      if (raw && result.measSeq) {
+        try {
+          const input = await page(TWO_PT_RAW);
+          if (input?.seq === result.measSeq) result.input = input;
+          else result.inputWarning = input ? "读回期间轮次变化，未拼接原始值" : "这一轮没有配对的 A/B 原始输入";
+        } catch (e) { result.inputWarning = e.message; }
+      }
+      return result;
+    } finally { active = false; }
   }
-  return { read, readTwoPt, push };
+  return { read, readTwoPt: (raw = false) => readDiag(TWO_PT_DIAG, raw), readFlag: () => readDiag(FLAG_DIAG), push };
 }
 
 const stageNamesOld = ["—", "1 近探", "2 近距细扫", "3 预扫", "4 主扫", "5 复扫", "6 增强"];

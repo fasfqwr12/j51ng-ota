@@ -267,3 +267,35 @@ test("两点距只读索引：同轮值、负高差、无效坡度及两个栈�
   p[2]=2;
   await assert.rejects(r.readTwoPt(), /格式或版本/);
 });
+
+
+test("原始两点：保留负开方参数，网页重算并拒绝跨轮拼接", async () => {
+  const diag = new Uint8Array(32), d = new DataView(diag.buffer);
+  diag.set([0xec,0x29,1]); d.setUint16(4,21);
+  const raw = new Uint8Array(32), v = new DataView(raw.buffer);
+  raw.set([0xec,0x2a]); v.setUint16(2,21);
+  [20,1.09,0,20,-1.4885,0,-0.00006103515625].forEach((x,i)=>v.setFloat32(4+i*4,x));
+  const seen=[];
+  const r = kit((req,push)=> { seen.push(req[2]); sendPage(req,push,req[2]===0x29?diag:raw); });
+  const got=await r.readTwoPt(true);
+  assert.deepEqual(seen,[0x29,0x2a]);
+  assert.ok(got.input.horizontalSq < 0);
+  assert.ok(Math.abs(got.input.recalc.distance-0.90)<0.001);
+  assert.ok(Math.abs(got.input.recalc.h+0.90)<0.001);
+  v.setUint16(2,22);
+  const stale=await r.readTwoPt(true);
+  assert.equal(stale.input,undefined); assert.match(stale.inputWarning,/未拼接/);
+});
+
+test("旗杆快照区分有效距离、无效坡度、失败帧与 boot 空页", async () => {
+  const b=new Uint8Array(32), v=new DataView(b.buffer);
+  b.set([0xec,0x2b,1,0x87]);
+  v.setUint16(4,0xffff); v.setUint16(6,3); v.setFloat32(8,17.5); v.setFloat32(12,NaN);
+  b[16]=3|(2<<2);
+  const r=kit((req,push)=>{assert.equal(req[2],0x2b);sendPage(req,push,b);});
+  assert.deepEqual(await r.readFlag(),{seq:65535,failures:3,ok:true,locked:true,dip:true,meas:[17.5,null],ui:[{state:3,value:17.5},{state:2,value:null}]});
+  b[3]=0x84; b[16]=2|(2<<2);
+  assert.equal((await r.readFlag()).meas,null);
+  b[3]=0;
+  assert.equal(await r.readFlag(),null);
+});

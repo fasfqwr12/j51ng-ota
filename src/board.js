@@ -1,4 +1,4 @@
-import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=7";
+import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=8";
 import { bindEchoPanel } from "./echo_panel.mjs?v=6";
 
 /* ============================================================
@@ -238,7 +238,7 @@ import { bindEchoPanel } from "./echo_panel.mjs?v=6";
       const fmt = m => m === null ? "无效" : `${m.toFixed(2)} m`;
       const stk = n => n === null ? "不可用" : `${n} B`;
       try {
-        const r = await echoReader.readTwoPt();
+        const r = await echoReader.readTwoPt(true);
         const u = x => x.state === 3 ? fmt(x.value) : ["熄灭", "空白", "----"][x.state];
         const fields = ["两点距", "坡度", "高差"];
         diagOut.textContent = [
@@ -246,11 +246,35 @@ import { bindEchoPanel } from "./echo_panel.mjs?v=6";
             `不可直接比较：定稿 #${r.measSeq}，${r.uiSeen ? `UI #${r.uiSeq}` : "UI 尚未进入 DONE"}`,
           ...(r.legMismatch ? ["注意：解算阶段与定稿阶段不一致"] : []),
           ...fields.map((f, i) => `${f}：定稿 ${r.meas ? fmt(r.meas[i]) : "—"} ｜ UI ${r.ui ? u(r.ui[i]) : "—"}`),
-          `任务历史最小余栈：测距 ${stk(r.stackBytes[0])} ｜ GUI ${stk(r.stackBytes[1])}`
+          `任务历史最小余栈：测距 ${stk(r.stackBytes[0])} ｜ GUI ${stk(r.stackBytes[1])}`,
+          ...(r.input ? [
+            ...[r.input.a, r.input.b].map(([d,p,y],i) => `${i ? "B" : "A"} 原始输入：${fmt(d)}，俯仰 ${p ?? "无效"}°，偏航 ${y ?? "无效"}°`),
+            `主控水平距开方前：${r.input.horizontalSq ?? "非有限"} m²${r.input.horizontalSq < 0 ? "（负数）" : ""}`,
+            ...(r.input.recalc ? [`网页重算：两点距 ${fmt(r.input.recalc.distance)}，高差 ${fmt(r.input.recalc.h)}，连线仰角 ${r.input.recalc.angle.toFixed(2)}°`] : [])
+          ] : r.inputWarning ? [`原始输入未读到：${r.inputWarning}`] : [])
         ].join("\n");
       } catch (e) {
         diagOut.textContent = `诊断读取失败（需要支持此页的主控及蓝牙 App）：${e.message}`;
       } finally { diagBtn.disabled = false; }
+    });
+
+    const flagBtn = $("bdFlagDiag");
+    flagBtn?.addEventListener("click", async () => {
+      flagBtn.disabled = true;
+      diagOut.textContent = "正在读取旗杆诊断…";
+      const fmt = m => m === null ? "无效" : `${m.toFixed(2)} m`;
+      try {
+        const r = await echoReader.readFlag();
+        if (!r) { diagOut.textContent = "尚未记录旗杆结果"; return; }
+        const u = x => x.state === 3 ? fmt(x.value) : ["熄灭", "空白", "----"][x.state];
+        diagOut.textContent = [
+          `旗杆最近已绘制帧 #${r.seq}：${r.ok ? "有效" : "失败"} ｜ ${r.locked ? "已锁定" : "未锁定"} ｜ DIP ${r.dip ? "开" : "关"}`,
+          `本次按住期间 UI 收到的失败帧：${r.failures}`,
+          `直线距离：测距 ${r.meas ? fmt(r.meas[0]) : "无回波结果"} ｜ UI ${u(r.ui[0])}`,
+          `坡度距离：测距 ${r.meas ? fmt(r.meas[1]) : "无回波结果"} ｜ UI ${u(r.ui[1])}`
+        ].join("\n");
+      } catch (e) { diagOut.textContent = `旗杆诊断读取失败：${e.message}`; }
+      finally { flagBtn.disabled = false; }
     });
 
     /* 推荐杆下拉 */
