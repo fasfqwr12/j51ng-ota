@@ -3,7 +3,7 @@ export const ECHO_READ = 0x2a, ECHO_DATA = 0x2b;
 const META = 0xff, PAGE_SIZE = 32, PART_SIZE = 10, MAX_FRAMES = 41;
 const windows = [0, 300, 1000, 2000];
 
-const DIAG_META = 0xe2, DIAG_FRAME = 0x80;
+const DIAG_META = 0xe2, DIAG_META3 = 0xe3, DIAG_FRAME = 0x80;
 
 function decodePage(bytes, index) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -20,11 +20,19 @@ function decodePage(bytes, index) {
     throw new Error("回波页的时间或索引不合法");
   }
   if (index === META) {
-    const rules = bytes[11] === DIAG_META ? {
-      nearCm:v.getUint16(12), nearEngy:v.getUint16(14), minShots:v.getUint16(16),
-      strongSnr:v.getUint16(18), snrNear:v.getUint16(20), snrFar:v.getUint16(22),
-      splitM:v.getUint16(24), sweepMs:v.getUint16(26), enhanceM:v.getUint16(28), pilotPeaks:bytes[30]
-    } : null;
+    let rules = null;
+    if (bytes[11] === DIAG_META3) {
+      rules = { kind:"3stage",
+        nearCm:v.getUint16(12), nearEngy:v.getUint16(14),
+        stageT:[v.getUint16(16), v.getUint16(18), v.getUint16(20)],
+        stageCap:[v.getUint16(22), v.getUint16(24), v.getUint16(26)],
+        s1Vld:v.getUint16(28), div:bytes[30] };
+    } else if (bytes[11] === DIAG_META) {
+      rules = { kind:"pilot",
+        nearCm:v.getUint16(12), nearEngy:v.getUint16(14), minShots:v.getUint16(16),
+        strongSnr:v.getUint16(18), snrNear:v.getUint16(20), snrFar:v.getUint16(22),
+        splitM:v.getUint16(24), sweepMs:v.getUint16(26), enhanceM:v.getUint16(28), pilotPeaks:bytes[30] };
+    }
     return {index, generation, count, rules};
   }
   let bits = extended ? (bytes[10] >> 2) | ((bytes[8] >> 3) << 6) | ((bytes[7] >> 6) << 11) : 0;
@@ -103,13 +111,19 @@ export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {
   return { read, push };
 }
 
-const stageNames = ["—", "1 近探", "2 近距细扫", "3 预扫", "4 主扫", "5 复扫", "6 增强"];
-export function echoStageName(stage) { return stageNames[stage] || "—"; }
-export function echoStages(mask) {
-  return stageNames.slice(1).filter((_, i) => mask & (1 << i)).join(" → ") || "—";
+const stageNamesOld = ["—", "1 近探", "2 近距细扫", "3 预扫", "4 主扫", "5 复扫", "6 增强"];
+const stageNames3   = ["—", "1 近探", "2 近距细扫", "3 S0", "4 S1", "5 S2", "6 增强"];
+function stageTable(rules) { return rules && rules.kind === "3stage" ? stageNames3 : stageNamesOld; }
+export function echoStageName(stage, rules) { return stageTable(rules)[stage] || "—"; }
+export function echoStages(mask, rules) {
+  const names = stageTable(rules);
+  return names.slice(1).filter((_, i) => mask & (1 << i)).join(" → ") || "—";
 }
-export function echoStopName(stop) {
-  return ["—", "近距命中", "主扫达标", "脉冲预算用完", "雷达故障"][stop] || "—";
+export function echoStopName(stop, rules) {
+  const names = rules && rules.kind === "3stage"
+    ? ["—", "近距命中", "某段达标", "三段跑满", "雷达故障"]
+    : ["—", "近距命中", "主扫达标", "脉冲预算用完", "雷达故障"];
+  return names[stop] || "—";
 }
 
 export function echoCsv({ generation, frames, rules }) {

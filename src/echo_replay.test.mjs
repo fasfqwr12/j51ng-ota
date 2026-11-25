@@ -67,12 +67,26 @@ test("阶段诊断页仍只读一次/帧，完整保留三个峰和 16 位质量
   const r = kit((req,push) => { indexes.push(req[2]); sendPage(req,push,pages[req[2] === META ? 0 : req[2] + 1]); });
   const t = await r.read();
   assert.deepEqual(indexes,[META,0,1,META]);
-  assert.deepEqual(t.rules,{nearCm:800,nearEngy:200,minShots:1000,strongSnr:5000,snrNear:250,snrFar:100,splitM:500,sweepMs:100,enhanceM:500,pilotPeaks:2});
+  assert.deepEqual(t.rules,{kind:"pilot",nearCm:800,nearEngy:200,minShots:1000,strongSnr:5000,snrNear:250,snrFar:100,splitM:500,sweepMs:100,enhanceM:500,pilotPeaks:2});
   assert.deepEqual(t.frames[0].diag,{stages:13,source:3,rangeCase:4,stop:3,scanMs:96});
   assert.deepEqual(t.frames[0].peaks,[{cm:34370,snr:56,engy:44},{cm:50037,snr:23,engy:18},{cm:65536,snr:0x8421,engy:65535}]);
   assert.equal(t.frames[1].timeMs,192);
   assert.equal(t.frames[1].diag.scanMs,97);
   assert.deepEqual(t.frames[1].peaks,[]);
   assert.match(echoCsv(t),/343\.70,56,44,0,96,13,3,4,3/);
+  for (const line of echoCsv(t).trim().split(/\r?\n/)) assert.equal(line.split(",").length,13);
+});
+
+// 新三段跳段固件的真实头页(0xE3)与两帧：S0两批跳、S1一批命中，76 ms 一帧。
+test("三段跳段头页带各段阈值/上限，帧里能读出命中段与经过段", async () => {
+  const pages = ["ecff000000070002000001e3032000c800fa001e000a1a9222915cf87d000800","ec00000000078002a000351086420038002c30c3750017001210000000000000","ec01000000078002a04c341086420038002c30c3750017001210000000000000"].map(x => Uint8Array.from(Buffer.from(x,"hex")));
+  const r = kit((req,push) => sendPage(req,push,pages[req[2] === META ? 0 : req[2] + 1]));
+  const t = await r.read();
+  assert.deepEqual(t.rules,{kind:"3stage",nearCm:800,nearEngy:200,stageT:[250,30,10],
+    stageCap:[6802,8849,23800],s1Vld:32000,div:8});
+  assert.deepEqual(t.frames[0].diag,{stages:13,source:4,rangeCase:2,stop:2,scanMs:76});
+  assert.equal(t.frames[0].windowMs,300);
+  assert.deepEqual(t.frames[0].peaks,[{cm:34370,snr:56,engy:44},{cm:50037,snr:23,engy:18}]);
+  assert.match(echoCsv(t),/343\.70,56,44,300,76,13,4,2,2/);
   for (const line of echoCsv(t).trim().split(/\r?\n/)) assert.equal(line.split(",").length,13);
 });

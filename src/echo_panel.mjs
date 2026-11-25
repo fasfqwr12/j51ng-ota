@@ -30,8 +30,9 @@ export function bindEchoPanel(reader) {
   }
   function diagCells(d) {
     if (!d) return "<td>—</td>".repeat(4);
-    const scope = d.rangeCase ? `档 ${d.rangeCase} · ` : "";
-    return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages)}</td><td>${echoStageName(d.source)}</td><td>${scope}${echoStopName(d.stop)}</td>`;
+    const rules = trace?.rules;
+    const scope = d.rangeCase ? (rules?.kind === "3stage" ? `S${d.rangeCase - 1} 命中 · ` : `档 ${d.rangeCase} · `) : "";
+    return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages, rules)}</td><td>${echoStageName(d.source, rules)}</td><td>${scope}${echoStopName(d.stop, rules)}</td>`;
   }
   function render() {
     const frames = trace?.frames || [], all = frames.flatMap(f => f.peaks);
@@ -42,14 +43,20 @@ export function bindEchoPanel(reader) {
     };
     const rules = trace?.rules;
     $("Rules").hidden = !rules;
-    $("RulesText").textContent = rules ?
+    $("RulesText").textContent = !rules ? "" : rules.kind === "3stage" ?
+      `长按三段跳扫：S0 阈值 ${rules.stageT[0]}／${rules.stageCap[0]} 发（160 m，16 V）→ ` +
+      `S1 阈值 ${rules.stageT[1]}／${rules.stageCap[1]} 发（650 m，${rules.s1Vld / 1000} V）→ ` +
+      `S2 阈值 ${rules.stageT[2]}／${rules.stageCap[2]} 发（1500 m，36 V）。每段 ${rules.div} 批，` +
+      `某批最大 SNR ≥ 阈值立即出结果；第 2、4 批低于阈值一半／0.71 倍就跳下一段，S2 跑满才算失败。` +
+      `近探 ${rules.nearCm / 100} m 内且 Engy > ${rules.nearEngy} 直接出结果。` +
+      `短按仍是原来的预扫＋五档主扫，并保留复扫／增强。` :
       `1 近探：距离 < ${rules.nearCm / 100} m 且 Engy > ${rules.nearEngy} → 2 近距细扫。` +
       `3 预扫：峰数门槛 ≥ ${rules.pilotPeaks}；长按到预扫预算即进主扫。` +
       `4 主扫：多峰（≥ ${rules.pilotPeaks}）或首峰 SNR > ${rules.strongSnr}；` +
       `逐峰 SNR 在 ${rules.splitM} m 内（不含）≥ ${rules.snrNear}、其余 ≥ ${rules.snrFar}，` +
       `且累计 ≥ ${rules.minShots} 脉冲；否则扫到脉冲预算。长按预算参数 ${rules.sweepMs} ms，不是实测用时。` +
       `主扫选档（TOF 原码）：1 <2000；2 <16000 或 TOF≤32000 且 SNR≥150；3 其余 <32000；` +
-      `4 有峰的剩余档；5 预扫无峰。5 复扫／6 增强：长按关闭，短按仍按原规则（增强距离门槛 ${rules.enhanceM} m）。` : "";
+      `4 有峰的剩余档；5 预扫无峰。5 复扫／6 增强：长按关闭，短按仍按原规则（增强距离门槛 ${rules.enhanceM} m）。`;
     $("Table").hidden = !frames.length;
     csv.disabled = !frames.length;
     $("Stats").textContent = frames.length ? `${frames.length} 帧 · ${frames.filter(f=>!f.peaks.length).length} 空帧 · ${all.length} 峰｜距离 ${range("cm", 100)} m · SNR ${range("snr")} · Engy ${range("engy")}` : "";
