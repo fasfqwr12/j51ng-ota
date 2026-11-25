@@ -202,11 +202,13 @@
     <div class="row echo-actions">
       <button class="primary" id="bdEchoRead">读取最近一轮</button>
       <button id="bdEchoCsv" disabled>导出 CSV</button>
+            <button id="bdTwoPtDiag">读取两点距诊断</button>
       <label>看 <select id="bdEchoField" aria-label="回波图表指标">
         <option value="cm">距离 (m)</option><option value="snr">SNR 原始码</option><option value="engy">Engy 原始码</option>
       </select></label>
     </div>
     <p class="meta" id="bdEchoStatus" role="status">尚未读取</p>
+        <pre class="meta" id="bdTwoPtResult" role="status" style="white-space:pre-wrap"></pre>
     <div class="meta" id="bdEchoStats"></div>
     <details id="bdEchoRules" hidden><summary>测距阶段与门槛</summary><p class="hint" id="bdEchoRulesText"></p></details>
     <div id="bdEchoPlot"></div>
@@ -288,7 +290,7 @@
     </div>
 
     <script type="module" src="./src/app.js?v=84"></script>
-<script type="module" src="./src/board.js?v=11"></script>
+<script type="module" src="./src/board.js?v=12"></script>
 <script type="module" src="./src/rod.js?v=2"></script>
 <script type="module" src="./src/upgrade.js?v=13"></script>
 <script src="./api-live.js?v=4"></script>

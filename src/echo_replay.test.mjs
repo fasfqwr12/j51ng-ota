@@ -246,3 +246,24 @@ test("重读失败保留上一个可导出的快照", async (t) => {
   assert.match(el("bdEchoRows").innerHTML,/12\.34/);
   assert.equal(el("bdEchoCsv").disabled,false);
 });
+
+
+test("两点距只读索引：同轮值、负高差、无效坡度及两个栈水位", async () => {
+  const p = new Uint8Array(32), v = new DataView(p.buffer);
+  p.set([0xec, 0x29, 1, 0x80 | 3 | (2 << 2) | (3 << 4)]);
+  v.setUint16(4, 21); v.setUint16(6, 21);
+  const cm = (at, n) => {p[at] = n >> 16; v.setUint16(at + 1, n & 65535);};
+  [1250, 0x800000, -120, 0, 990, -120].forEach((n, i) => cm(8 + i*3,n));
+  v.setUint16(26, 712); v.setUint16(28, 0xffff);
+  const r = kit((req, push) => {assert.equal(req[2], 0x29); sendPage(req, push, p);});
+  const snap = await r.readTwoPt();
+  assert.equal(snap.same,true);
+  assert.deepEqual(snap.meas,[12.5,null,-1.2]);
+  assert.deepEqual(snap.ui,[{state:3,value:0},{state:2,value:null},{state:3,value:-1.2}]);
+  assert.deepEqual(snap.stackBytes,[712,null]);
+  v.setUint16(6,20); p[30]=1;
+  const stale=await r.readTwoPt();
+  assert.equal(stale.same,false); assert.equal(stale.legMismatch,true);
+  p[2]=2;
+  await assert.rejects(r.readTwoPt(), /格式或版本/);
+});

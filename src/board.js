@@ -1,4 +1,4 @@
-import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=5";
+import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=7";
 import { bindEchoPanel } from "./echo_panel.mjs?v=6";
 
 /* ============================================================
@@ -231,6 +231,27 @@ import { bindEchoPanel } from "./echo_panel.mjs?v=6";
   function init() {
     logEl = $("bdLog");
     bindEchoPanel(echoReader);
+    const diagBtn = $("bdTwoPtDiag"), diagOut = $("bdTwoPtResult");
+    diagBtn?.addEventListener("click", async () => {
+      diagBtn.disabled = true;
+      diagOut.textContent = "正在读取两点距诊断…";
+      const fmt = m => m === null ? "无效" : `${m.toFixed(2)} m`;
+      const stk = n => n === null ? "不可用" : `${n} B`;
+      try {
+        const r = await echoReader.readTwoPt();
+        const u = x => x.state === 3 ? fmt(x.value) : ["熄灭", "空白", "----"][x.state];
+        const fields = ["两点距", "坡度", "高差"];
+        diagOut.textContent = [
+          !r.measSeq ? "尚无 B 定稿" : r.same ? `同一轮 #${r.measSeq}` :
+            `不可直接比较：定稿 #${r.measSeq}，${r.uiSeen ? `UI #${r.uiSeq}` : "UI 尚未进入 DONE"}`,
+          ...(r.legMismatch ? ["注意：解算阶段与定稿阶段不一致"] : []),
+          ...fields.map((f, i) => `${f}：定稿 ${r.meas ? fmt(r.meas[i]) : "—"} ｜ UI ${r.ui ? u(r.ui[i]) : "—"}`),
+          `任务历史最小余栈：测距 ${stk(r.stackBytes[0])} ｜ GUI ${stk(r.stackBytes[1])}`
+        ].join("\n");
+      } catch (e) {
+        diagOut.textContent = `诊断读取失败（需要支持此页的主控及蓝牙 App）：${e.message}`;
+      } finally { diagBtn.disabled = false; }
+    });
 
     /* 推荐杆下拉 */
     const sel = $("bdClubSel");

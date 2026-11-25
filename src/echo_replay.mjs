@@ -2,6 +2,29 @@
 export const ECHO_READ = 0x2a, ECHO_DATA = 0x2b;
 const META = 0xff, PAGE_SIZE = 32, PART_SIZE = 10, MAX_FRAMES = 41;
 const windows = [0, 300, 1000, 2000];
+const TWO_PT_DIAG = 0x29;
+
+export function decodeTwoPtDiag(bytes) {
+  if (bytes.length !== PAGE_SIZE || bytes[0] !== 0xec || bytes[1] !== TWO_PT_DIAG || bytes[2] !== 1) {
+    throw new Error("两点距诊断页格式或版本不匹配");
+  }
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const m = at => {
+    const cm = (bytes[at] << 16) | v.getUint16(at + 1);
+    return cm === 0x800000 ? null : (cm & 0x800000 ? cm - 0x1000000 : cm) / 100;
+  };
+  const stack = at => v.getUint16(at) === 0xffff ? null : v.getUint16(at);
+  const measSeq = v.getUint16(4), uiSeq = v.getUint16(6);
+  const states = [0, 2, 4].map(shift => (bytes[3] >> shift) & 3);
+  const uiSeen = !!(bytes[3] & 0x80);
+  return {
+    measSeq, uiSeq, uiSeen, same: !!measSeq && uiSeen && measSeq === uiSeq,
+    legMismatch: !!(bytes[30] & 1),
+    meas: measSeq ? [8, 11, 14].map(m) : null,
+    ui: uiSeen ? states.map((state, i) => ({state, value: state === 3 ? m(17 + 3 * i) : null})) : null,
+    stackBytes: [stack(26), stack(28)]
+  };
+}
 
 const DIAG_META = 0xe2, DIAG_META3 = 0xe3, DIAG_FRAME = 0x80;
 const error = (code, message) => Object.assign(new Error(message), { code });
@@ -102,7 +125,7 @@ export function createEchoReader(send, { timeoutMs = 3500, totalMs = 45000, retr
       }
       waiting = { id, mask: 0, page: new Uint8Array(PAGE_SIZE), finish };
       Promise.resolve().then(() => send(Uint8Array.of(id & 255, id >> 8, index))).catch(finish);
-    }).then(bytes => decodePage(bytes, index, rules));
+    }).then(bytes => index === TWO_PT_DIAG ? decodeTwoPtDiag(bytes) : decodePage(bytes, index, rules));
   }
   async function fetchPage(index, deadline, rules, waitingStatus, validate = () => {}) {
     for (let attempt = 0; ; ++attempt) {
@@ -168,7 +191,16 @@ export function createEchoReader(send, { timeoutMs = 3500, totalMs = 45000, retr
       throw e;
     } finally { active = false; }
   }
-  return { read, push };
+  async function readTwoPt() {
+    if (active) throw new Error("正在读取诊断或回波，请等本次读取结束。");
+    active = true;
+    try {
+      return await fetchPage(TWO_PT_DIAG, Date.now() + totalMs, undefined, () => {});
+    } finally {
+      active = false;
+    }
+  }
+  return { read, readTwoPt, push };
 }
 
 const stageNamesOld = ["—", "1 近探", "2 近距细扫", "3 预扫", "4 主扫", "5 复扫", "6 增强"];
