@@ -46,10 +46,10 @@ export function bindEchoPanel(reader) {
     const rules = trace?.rules;
     $("Rules").hidden = !rules;
     $("RulesText").textContent = !rules ? "" : rules.kind === "3stage" ?
-      `长按三段跳扫：S0 阈值 ${rules.stageT[0]}／${rules.stageCap[0]} 发（160 m，16 V）→ ` +
+      `长按三段跳扫：` + (rules.stageT[0] === 0 ? `S0 无屏蔽预扫 2×256 发，近档复测（30 V，上限 ${rules.stageCap[0]} 发）→ ` : `S0 阈值 ${rules.stageT[0]}／${rules.stageCap[0]} 发（160 m，16 V）→ `) +
       `S1 阈值 ${rules.stageT[1]}／${rules.stageCap[1]} 发（650 m，${rules.s1Vld / 1000} V）→ ` +
       `S2 阈值 ${rules.stageT[2]}／${rules.stageCap[2]} 发（1500 m，36 V）。每段 ${rules.div} 批，` +
-      `某批最大 SNR ≥ 阈值立即出结果；第 2、4 批低于阈值一半／0.71 倍就跳下一段，未达段阈值不代表没有候选峰。` +
+      `按 SNR 判定的段达标即结束；有跳段闸门的段，第 2、4 批判弱则跳段。未达标不代表没有候选峰。` +
       `近探 ${rules.nearCm / 100} m 内且 Engy > ${rules.nearEngy} 直接出结果。` +
       `短按仍是原来的预扫＋五档主扫，并保留复扫／增强。` :
       `1 近探：距离 < ${rules.nearCm / 100} m 且 Engy > ${rules.nearEngy} → 2 近距细扫。` +
