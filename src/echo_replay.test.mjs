@@ -14,8 +14,8 @@ function page(index, {generation=7, count=3, status=0, timeMs=0, win=0, peaks=[]
   return b;
 }
 function part(req, b, i, nonce=req) { return Uint8Array.of(nonce[0],nonce[1],i, ...b.slice(i*10,i*10+10)); }
-function kit(respond) {
-  const reader=createEchoReader(req=>respond(req, reader.push), {timeoutMs:80, totalMs:900});
+function kit(respond, options) {
+  const reader=createEchoReader(req=>respond(req, reader.push), {timeoutMs:80, totalMs:900, retryMs:[], ...options});
   return reader;
 }
 function sendPage(req, push, val) { for (let i=0;i<4;i++) push(part(req,val,i)); }
@@ -160,4 +160,89 @@ test("E3 v2 keeps S0 preview and confirmation separate, including no-peak confir
   assert.deepEqual(emptyFine.slice(-8),["3","10.00","17","80","1","","",""]);
   assert.deepEqual(both.slice(-4),["1","56.00","15","72"]);
   assert.deepEqual(noFine.slice(-4),["","","",""]);
+});
+
+
+test("41 帧：头忙、途中缺片和副板超时、尾页忙均只重试当前页", async () => {
+  const seen = new Map(), requests = [], retryNotes = [];
+  let stale;
+  const r=kit((req,push)=>{
+    const i=req[2], n=(seen.get(i)||0)+1;
+    seen.set(i,n); requests.push((req[0]|req[1]<<8));
+    const val=page(i,{count:41,timeMs:i===META?0:50*i});
+    if (i===META && (n===1 || n===3)) return sendPage(req,push,page(META,{status:1,count:0}));
+    if (i===17 && n===1) { stale = part(req,val,1); return push(part(req,val,0)); }
+    if (i===17) push(stale);
+    if (i===27 && n===1) return push(Uint8Array.of(req[0],req[1],255,1));
+    sendPage(req,push,val);
+  }, {retryMs:[1,2]});
+  const trace = await r.read((_,__,note)=>{if(note) retryNotes.push(note);});
+  assert.equal(trace.frames.length,41);
+  assert.equal(trace.frames.at(-1).timeMs,2000);
+  assert.equal(seen.get(META),4);
+  assert.equal(seen.get(17),2);
+  assert.equal(seen.get(27),2);
+  assert.equal(new Set(requests).size,requests.length);
+  for (const word of [/松开 SHOT/, /分片未收齐/, /副板等待主控/]) assert.match(retryNotes.join(" "),word);
+});
+
+test("诊断头帧不一致先重读，再降级为同一快照的基础 CSV", async () => {
+  for (const resolves of [true,false]) {
+    const meta=page(META,{count:1}); meta[11]=0xe3; meta[31]=2;
+    let reads=0;
+    const r=kit((req,push)=>sendPage(req,push,req[2]===META?meta:
+      page(0,{count:1,status:++reads>=2 && resolves ? 0x80:0,peaks:[[1234,7,8]]})),{retryMs:[1]});
+    const trace=await r.read();
+    assert.equal(reads,2);
+    assert.equal(trace.frames[0].peaks[0].cm,1234);
+    if (resolves) {
+      assert.equal(trace.rules.candidateV,2); assert.equal(trace.diagnosticWarning,undefined);
+    } else {
+      assert.equal(trace.rules,null); assert.equal(trace.frames[0].diag,null);
+      assert.match(trace.diagnosticWarning,/0xE3.*第 1 帧/);
+      assert.equal(echoCsv(trace).trim().split(/\r?\n/)[0].split(",").length,8);
+    }
+  }
+});
+
+test("未知诊断头保留基础数据；同代号但首尾诊断参数变化仍拒绝", async () => {
+  const meta=page(META,{count:1}); meta[11]=0xe4;
+  const ext=page(0,{count:1,status:0x80,peaks:[[3011,39,12]]});
+  const trace=await kit((req,push)=>sendPage(req,push,req[2]===META?meta:ext)).read();
+  assert.match(trace.diagnosticWarning,/0xE4/);
+  assert.deepEqual(trace.frames[0].peaks,[{cm:3011,snr:39,engy:12}]);
+  const first=page(META,{count:1}), last=page(META,{count:1});
+  first[11]=last[11]=0xe3; first[31]=1; last[31]=2;
+  let heads=0;
+  await assert.rejects(kit((req,push)=>sendPage(req,push,req[2]===META?(heads++?last:first):ext)).read(),/诊断头在读取期间变化/);
+});
+
+test("忙后代号变化不拼接；持续忙明确给出失败位置", async () => {
+  let n=0;
+  await assert.rejects(kit((req,push)=>{
+    const i=req[2];
+    sendPage(req,push,page(i,i===META?{count:1}:n++?{count:1,generation:8}:{status:1,count:0}));
+  },{retryMs:[1]}).read(),/快照已变化/);
+  await assert.rejects(kit((req,push)=>sendPage(req,push,page(META,{status:1,count:0})),{retryMs:[1]}).read(),
+    /读取快照头.*主控仍在测距.*松开 SHOT/);
+});
+
+test("重读失败保留上一个可导出的快照", async (t) => {
+  const previous=globalThis.document, items=new Map();
+  const el=id=>{
+    if(!items.has(id)) items.set(id,{value:"cm",replaceChildren(){this.innerHTML="";},addEventListener(name,cb){this[name]=cb;}});
+    return items.get(id);
+  };
+  globalThis.document={getElementById:el};
+  t.after(()=>{ if(previous===undefined) delete globalThis.document; else globalThis.document=previous; });
+  let reads=0;
+  bindEchoPanel({read:async ()=>{
+    if(reads++) throw new Error("副板等待主控回波页超时。");
+    return {generation:9,rules:null,frames:[{index:0,timeMs:0,windowMs:0,peaks:[{cm:1234,snr:1,engy:2}]}]};
+  }});
+  await el("bdEchoRead").click();
+  await el("bdEchoRead").click();
+  assert.match(el("bdEchoStatus").textContent,/已保留上次快照 9/);
+  assert.match(el("bdEchoRows").innerHTML,/12\.34/);
+  assert.equal(el("bdEchoCsv").disabled,false);
 });

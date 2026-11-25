@@ -4,6 +4,10 @@ const META = 0xff, PAGE_SIZE = 32, PART_SIZE = 10, MAX_FRAMES = 41;
 const windows = [0, 300, 1000, 2000];
 
 const DIAG_META = 0xe2, DIAG_META3 = 0xe3, DIAG_FRAME = 0x80;
+const error = (code, message) => Object.assign(new Error(message), { code });
+const retryable = new Set(["MAIN_BUSY", "BRIDGE_TIMEOUT", "BLE_PARTS", "BLE_CONFLICT", "DIAG_LAYOUT"]);
+const hex = b => `0x${b.toString(16).padStart(2, "0").toUpperCase()}`;
+const tooLong = () => error("READ_TIMEOUT", "整轮回读超时，请确认蓝牙连接后重试。");
 
 function decodePage(bytes, index, metaRules) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -11,7 +15,7 @@ function decodePage(bytes, index, metaRules) {
   const extended = index !== META && status === DIAG_FRAME;
   const count = extended ? bytes[7] & 63 : bytes[7];
   if (tag !== 0xec || at !== index || count > MAX_FRAMES) throw new Error("主控回波页格式不匹配");
-  if (status === 1) throw new Error("测距尚未结束，请松开 SHOT，等最后一发完成后再读。");
+  if (status === 1) throw error("MAIN_BUSY", "主控仍在测距，请松开 SHOT，等最后一发完成后再读。");
   if (status !== 0 && !extended) throw new Error("回波快照已变化，请松开 SHOT 后重新读取。");
   const generation = v.getUint32(2);
   const timeMs = extended ? v.getUint16(8) & 0x7ff : v.getUint16(8);
@@ -34,7 +38,7 @@ function decodePage(bytes, index, metaRules) {
         strongSnr:v.getUint16(18), snrNear:v.getUint16(20), snrFar:v.getUint16(22),
         splitM:v.getUint16(24), sweepMs:v.getUint16(26), enhanceM:v.getUint16(28), pilotPeaks:bytes[30] };
     }
-    return {index, generation, count, rules};
+    return {index, generation, count, rules, diagTag:bytes[11]};
   }
   let bits = extended ? (bytes[10] >> 2) | ((bytes[8] >> 3) << 6) | ((bytes[7] >> 6) << 11) : 0;
   const peaks = [];
@@ -61,21 +65,23 @@ function decodePage(bytes, index, metaRules) {
   return row;
 }
 
-export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {}) {
+export function createEchoReader(send, { timeoutMs = 3500, totalMs = 45000, retryMs = [350, 650] } = {}) {
   let seq = Math.floor(Math.random() * 65536), waiting = null, active = false;
   function push(payload) {
     const w = waiting;
     if (!w || payload.length < 3 || (payload[0] | (payload[1] << 8)) !== w.id) return;
     const part = payload[2];
     if (part === 0xff && payload.length === 4) {
-      w.finish(new Error(payload[3] === 2 ? "主控不支持回波读取，请更新主控固件。" : "副板等待主控回波超时，请重试。"));
+      w.finish(payload[3] === 2
+        ? error("UNSUPPORTED", "主控不支持回波读取，请更新主控固件。")
+        : error("BRIDGE_TIMEOUT", "副板等待主控回波页超时。"));
       return;
     }
     const start = part * PART_SIZE;
     if (start >= PAGE_SIZE || payload.length !== 3 + Math.min(PART_SIZE, PAGE_SIZE - start)) return;
     if (w.mask & (1 << part)) {
       if (payload.subarray(3).some((b, i) => b !== w.page[start + i])) {
-        w.finish(new Error("收到内容不一致的重复分片，请重新读取。"));
+        w.finish(error("BLE_CONFLICT", "回波分片内容不一致。"));
       }
       return;
     }
@@ -85,9 +91,9 @@ export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {
   }
   function request(index, deadline, rules) {
     const id = (seq = (seq + 1) & 65535), remain = deadline - Date.now();
-    if (remain <= 0) throw new Error("整轮读取超时，请重新读取。");
+    if (remain <= 0) throw tooLong();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => finish(new Error("回波分片未收齐。请确认主控、副板均已更新，蓝牙仍连接。")), Math.min(timeoutMs, remain));
+      const timer = setTimeout(() => finish(remain <= timeoutMs ? tooLong() : error("BLE_PARTS", "回波分片未收齐，请检查蓝牙连接。")), Math.min(timeoutMs, remain));
       function finish(err, page) {
         if (waiting?.id !== id) return;
         waiting = null;
@@ -98,26 +104,68 @@ export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {
       Promise.resolve().then(() => send(Uint8Array.of(id & 255, id >> 8, index))).catch(finish);
     }).then(bytes => decodePage(bytes, index, rules));
   }
+  async function fetchPage(index, deadline, rules, waitingStatus, validate = () => {}) {
+    for (let attempt = 0; ; ++attempt) {
+      try {
+        const row = await request(index, deadline, rules);
+        validate(row, attempt === retryMs.length);
+        return row;
+      } catch (e) {
+        if (!retryable.has(e.code) || attempt >= retryMs.length) throw e;
+        const delay = retryMs[attempt];
+        if (Date.now() + delay >= deadline) throw tooLong();
+        waitingStatus(e, attempt + 1);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }
   async function read(progress = () => {}) {
     if (active) throw new Error("正在读取回波。");
     active = true;
+    const frames = [];
+    let count = null;
     try {
       const deadline = Date.now() + totalMs;
-      const meta = await request(META, deadline), frames = [];
+      const page = (index, rules, validate) => fetchPage(index, deadline, rules, (e, attempt) =>
+        progress(frames.length, count, `${e.message}（重试 ${attempt}/${retryMs.length}）`), validate);
+      const meta = await page(META);
+      count = meta.count;
       const check = row => {
-        if (row.generation !== meta.generation || row.count !== meta.count) throw new Error("回波快照已变化，请松开 SHOT 后重新读取。");
+        if (row.generation !== meta.generation || row.count !== count) throw new Error("回波快照已变化，请松开 SHOT 后重新读取。");
       };
-      progress(0, meta.count);
-      for (let i = 0; i < meta.count; i++) {
-        const row = await request(i, deadline, meta.rules);
-        check(row);
-        if (!!row.diag !== !!meta.rules) throw new Error("回波诊断版本不一致");
-        if (i === 0 ? row.timeMs !== 0 : row.timeMs <= frames[i - 1].timeMs) throw new Error("回波时间顺序不合法");
+      let diagnosticWarning = meta.diagTag && !meta.rules ? `不识别诊断头 ${hex(meta.diagTag)}` : "";
+      progress(0, count);
+      for (let i = 0; i < count; i++) {
+        const row = await page(i, meta.rules, (frame, lastAttempt) => {
+          check(frame);
+          if (i === 0 ? frame.timeMs !== 0 : frame.timeMs <= frames[i - 1].timeMs) throw new Error("回波时间顺序不合法");
+          if (!diagnosticWarning && !!frame.diag !== !!meta.rules) {
+            const message = `诊断头 ${hex(meta.diagTag)} 与第 ${i + 1} 帧格式不一致`;
+            if (!lastAttempt) throw error("DIAG_LAYOUT", message);
+            diagnosticWarning = message;
+          }
+        });
         frames.push(row);
-        progress(frames.length, meta.count);
+        progress(frames.length, count);
       }
-      if (frames.length) check(await request(META, deadline));
+      if (frames.length) await page(META, undefined, tail => {
+        check(tail);
+        if (tail.diagTag !== meta.diagTag || JSON.stringify(tail.rules) !== JSON.stringify(meta.rules)) {
+          throw new Error("回波诊断头在读取期间变化，请重新读取。");
+        }
+      });
+      /* 仅放弃可选诊断；每帧基础数据仍必须通过帧号、快照、时间及首尾校验。 */
+      if (diagnosticWarning) {
+        for (const frame of frames) { frame.diag = null; delete frame.candidate; delete frame.refine; }
+        return { generation: meta.generation, frames, rules:null, diagnosticWarning };
+      }
       return { generation: meta.generation, frames, rules: meta.rules };
+    } catch (e) {
+      if (e.code && e.code !== "UNSUPPORTED") {
+        const where = count == null ? "读取快照头" : frames.length < count ? `读取第 ${frames.length + 1}/${count} 帧` : "校验快照尾";
+        e.message = `${where}：${e.message}`;
+      }
+      throw e;
     } finally { active = false; }
   }
   return { read, push };

@@ -1,4 +1,4 @@
-import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs?v=4";
+import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs?v=5";
 
 /* 测距板既有布局不动；状态、散点和表格都来自一次完整快照。 */
 export function bindEchoPanel(reader) {
@@ -86,16 +86,23 @@ export function bindEchoPanel(reader) {
   });
   button.addEventListener("click", async () => {
     button.disabled = true;
-    trace = null;
-    render();
+    csv.disabled = true;
     status.textContent = "正在读取主控回波摘要…";
     try {
-      trace = await reader.read((n, count) => { status.textContent = `读取 ${n}/${count} 帧…`; });
+      trace = await reader.read((n, count, activity) => {
+        const at = count == null ? "读取快照头" : `读取 ${n}/${count} 帧`;
+        status.textContent = activity ? `${at}：${activity}` : `${at}…`;
+      });
       status.textContent = trace.frames.length
         ? `读取完成 · 快照 ${trace.generation} · 三色为帧内峰序，虚线为锁定，底部灰点为空帧${trace.rules ? "；表格右侧可看阶段与采测用时" : "；此固件未提供阶段诊断"}`
         : "没有连测记录，请按住 SHOT 扫一轮再松手。";
+      if (trace.diagnosticWarning) status.textContent += `；${trace.diagnosticWarning}，已保留基础峰值和锁定窗，未解析阶段诊断。`;
       render();
-    } catch (e) { status.textContent = e.message; }
-    finally { button.disabled = false; }
+    } catch (e) {
+      status.textContent = e.message + (trace?.frames.length ? ` 已保留上次快照 ${trace.generation}，仍可导出。` : "");
+    } finally {
+      csv.disabled = !trace?.frames.length;
+      button.disabled = false;
+    }
   });
 }
