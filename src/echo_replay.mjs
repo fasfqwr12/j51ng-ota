@@ -5,7 +5,7 @@ const windows = [0, 300, 1000, 2000];
 
 const DIAG_META = 0xe2, DIAG_META3 = 0xe3, DIAG_FRAME = 0x80;
 
-function decodePage(bytes, index) {
+function decodePage(bytes, index, metaRules) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const [tag, at, , , , , status] = bytes;
   const extended = index !== META && status === DIAG_FRAME;
@@ -27,6 +27,7 @@ function decodePage(bytes, index) {
         stageT:[v.getUint16(16), v.getUint16(18), v.getUint16(20)],
         stageCap:[v.getUint16(22), v.getUint16(24), v.getUint16(26)],
         s1Vld:v.getUint16(28), div:bytes[30] };
+      if (bytes[31] === 1) rules.candidateV = 1;
     } else if (bytes[11] === DIAG_META) {
       rules = { kind:"pilot",
         nearCm:v.getUint16(12), nearEngy:v.getUint16(14), minShots:v.getUint16(16),
@@ -46,7 +47,12 @@ function decodePage(bytes, index) {
     stages:bits & 63, source:(bits >> 6) & 7, rangeCase:(bits >> 9) & 7,
     stop:(bits >> 12) & 7, scanMs:bits >> 15
   } : null;
-  return { index, generation, count, timeMs, windowMs, peaks, diag };
+  const row = { index, generation, count, timeMs, windowMs, peaks, diag };
+  if (metaRules?.candidateV === 1 && extended && !peaks.length && bytes[28] >= 1 && bytes[28] <= 3) {
+    const cm = v.getUint32(14);
+    if (cm) row.candidate = { cm, snr:v.getUint16(21), engy:v.getUint16(23), stage:bytes[28] };
+  }
+  return row;
 }
 
 export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {}) {
@@ -71,7 +77,7 @@ export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {
     w.mask |= 1 << part;
     if (w.mask === 15) w.finish(null, w.page);
   }
-  function request(index, deadline) {
+  function request(index, deadline, rules) {
     const id = (seq = (seq + 1) & 65535), remain = deadline - Date.now();
     if (remain <= 0) throw new Error("整轮读取超时，请重新读取。");
     return new Promise((resolve, reject) => {
@@ -84,7 +90,7 @@ export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {
       }
       waiting = { id, mask: 0, page: new Uint8Array(PAGE_SIZE), finish };
       Promise.resolve().then(() => send(Uint8Array.of(id & 255, id >> 8, index))).catch(finish);
-    }).then(bytes => decodePage(bytes, index));
+    }).then(bytes => decodePage(bytes, index, rules));
   }
   async function read(progress = () => {}) {
     if (active) throw new Error("正在读取回波。");
@@ -97,7 +103,7 @@ export function createEchoReader(send, { timeoutMs = 2100, totalMs = 30000 } = {
       };
       progress(0, meta.count);
       for (let i = 0; i < meta.count; i++) {
-        const row = await request(i, deadline);
+        const row = await request(i, deadline, meta.rules);
         check(row);
         if (!!row.diag !== !!meta.rules) throw new Error("回波诊断版本不一致");
         if (i === 0 ? row.timeMs !== 0 : row.timeMs <= frames[i - 1].timeMs) throw new Error("回波时间顺序不合法");
@@ -129,10 +135,13 @@ export function echoStopName(stop, rules) {
 export function echoCsv({ generation, frames, rules }) {
   const base = "generation,frame,time_ms,peak,distance_m,snr_raw,engy_raw,lock_window_ms";
   const extra = ",scan_ms,stages_mask,peak_source_stage,main_case,scan_stop";
-  const lines = [base + (rules ? extra : "")];
-  for (const {index, timeMs, peaks, windowMs, diag} of frames) {
+  const candidates = rules?.candidateV === 1;
+  const more = ",candidate_source_stage,candidate_raw_distance_m,candidate_snr_raw,candidate_engy_raw";
+  const lines = [base + (rules ? extra : "") + (candidates ? more : "")];
+  for (const {index, timeMs, peaks, windowMs, diag, candidate} of frames) {
     const prefix = `${generation},${index + 1},${timeMs}`;
-    const suffix = rules ? `,${diag.scanMs},${diag.stages},${diag.source},${diag.rangeCase},${diag.stop}` : "";
+    const suffix = (rules ? `,${diag.scanMs},${diag.stages},${diag.source},${diag.rangeCase},${diag.stop}` : "") +
+      (candidates ? (candidate ? `,${candidate.stage},${(candidate.cm / 100).toFixed(2)},${candidate.snr},${candidate.engy}` : ",,,,") : "");
     if (!peaks.length) lines.push(`${prefix},,,,,${windowMs}${suffix}`);
     else peaks.forEach((p, i) => lines.push(`${prefix},${i + 1},${(p.cm / 100).toFixed(2)},${p.snr},${p.engy},${windowMs}${suffix}`));
   }

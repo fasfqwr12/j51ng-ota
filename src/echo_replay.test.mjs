@@ -110,3 +110,30 @@ test("未达标的旧 E3 帧不标 S2 命中，真实 S1 达标照常标记", as
   assert.doesNotMatch(rows, /S2 命中/);
   assert.match(rows, /S1 命中 · 某段达标/);
 });
+
+test("新版候选单独解码和导出，旧版 E3 不把它当结果峰", async () => {
+  const meta = page(META, {count:2}), miss = page(0, {count:2, status:0x80});
+  meta.set([0xe3,3,32,0,200], 11);
+  miss[10] = 13 << 2; // 近探 → S0 → S1，同一帧的经过阶段。
+  miss[11] = 0x10;   // stop=3 位于诊断位，不占峰距离。
+  miss[7] |= 0x80;
+  const v = new DataView(miss.buffer);
+  v.setUint32(14, 321); v.setUint16(21, 27); v.setUint16(23, 153); miss[28] = 3;
+  const empty = page(1, {count:2, status:0x80, timeMs:75});
+  const read = () => kit((req,push) => sendPage(req,push,[miss,empty][req[2]] ?? meta)).read();
+  const legacy = await read();
+  assert.deepEqual(legacy.frames[0].peaks, []);
+  assert.equal(legacy.frames[0].candidate, undefined);
+  meta[31] = 1;
+  const trace = await read();
+  assert.deepEqual(trace.frames[0].peaks, []);
+  assert.deepEqual(trace.frames[0].candidate, {cm:321, snr:27, engy:153, stage:3});
+  assert.deepEqual(trace.frames[0].diag, legacy.frames[0].diag);
+  assert.equal(trace.frames[0].windowMs, 0);
+  assert.equal(trace.frames[1].candidate, undefined);
+  const [header, row, blank] = echoCsv(trace).trim().split(/\r?\n/).map(s=>s.split(","));
+  assert.equal(header.length, 17);
+  assert.deepEqual(row.slice(3,8), ["","","","","0"]);
+  assert.deepEqual(row.slice(-4), ["3","3.21","27","153"]);
+  assert.deepEqual(blank.slice(-4), ["","","",""]);
+});
