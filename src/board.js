@@ -1,5 +1,5 @@
-import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs";
-import { bindEchoPanel } from "./echo_panel.mjs";
+import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=2";
+import { bindEchoPanel } from "./echo_panel.mjs?v=2";
 
 /* ============================================================
  * board.js —— 「测距板」tab：实时监控 + 下发

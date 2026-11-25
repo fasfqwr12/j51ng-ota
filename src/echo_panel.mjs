@@ -1,4 +1,4 @@
-import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs";
+import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs?v=2";
 
 /* 测距板既有布局不动；状态、散点和表格都来自一次完整快照。 */
 export function bindEchoPanel(reader) {
@@ -31,7 +31,9 @@ export function bindEchoPanel(reader) {
   function diagCells(d) {
     if (!d) return "<td>—</td>".repeat(4);
     const rules = trace?.rules;
-    const scope = d.rangeCase ? (rules?.kind === "3stage" ? `S${d.rangeCase - 1} 命中 · ` : `档 ${d.rangeCase} · `) : "";
+    const scope = rules?.kind === "3stage"
+      ? (d.stop === 2 && d.rangeCase >= 1 && d.rangeCase <= 3 ? `S${d.rangeCase - 1} 命中 · ` : "")
+      : (d.rangeCase ? `档 ${d.rangeCase} · ` : "");
     return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages, rules)}</td><td>${echoStageName(d.source, rules)}</td><td>${scope}${echoStopName(d.stop, rules)}</td>`;
   }
   function render() {
@@ -47,7 +49,7 @@ export function bindEchoPanel(reader) {
       `长按三段跳扫：S0 阈值 ${rules.stageT[0]}／${rules.stageCap[0]} 发（160 m，16 V）→ ` +
       `S1 阈值 ${rules.stageT[1]}／${rules.stageCap[1]} 发（650 m，${rules.s1Vld / 1000} V）→ ` +
       `S2 阈值 ${rules.stageT[2]}／${rules.stageCap[2]} 发（1500 m，36 V）。每段 ${rules.div} 批，` +
-      `某批最大 SNR ≥ 阈值立即出结果；第 2、4 批低于阈值一半／0.71 倍就跳下一段，S2 跑满才算失败。` +
+      `某批最大 SNR ≥ 阈值立即出结果；第 2、4 批低于阈值一半／0.71 倍就跳下一段，未达段阈值不代表没有候选峰。` +
       `近探 ${rules.nearCm / 100} m 内且 Engy > ${rules.nearEngy} 直接出结果。` +
       `短按仍是原来的预扫＋五档主扫，并保留复扫／增强。` :
       `1 近探：距离 < ${rules.nearCm / 100} m 且 Engy > ${rules.nearEngy} → 2 近距细扫。` +

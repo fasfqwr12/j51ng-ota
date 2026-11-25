@@ -121,7 +121,7 @@ export function echoStages(mask, rules) {
 }
 export function echoStopName(stop, rules) {
   const names = rules && rules.kind === "3stage"
-    ? ["—", "近距命中", "某段达标", "三段跑满", "雷达故障"]
+    ? ["—", "近距命中", "某段达标", "未达段阈值", "雷达故障"]
     : ["—", "近距命中", "主扫达标", "脉冲预算用完", "雷达故障"];
   return names[stop] || "—";
 }

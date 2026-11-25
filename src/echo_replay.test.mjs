@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createEchoReader, echoCsv } from "./echo_replay.mjs";
+import { bindEchoPanel } from "./echo_panel.mjs";
 
 function page(index, {generation=7, count=3, status=0, timeMs=0, win=0, peaks=[]}={}) {
   const b = new Uint8Array(32), v = new DataView(b.buffer);
@@ -79,14 +80,33 @@ test("阶段诊断页仍只读一次/帧，完整保留三个峰和 16 位质量
 
 // 新三段跳段固件的真实头页(0xE3)与两帧：S0两批跳、S1一批命中，76 ms 一帧。
 test("三段跳段头页带各段阈值/上限，帧里能读出命中段与经过段", async () => {
-  const pages = ["ecff000000070002000001e3032000c800fa001e000a1a9222915cf87d000800","ec00000000078002a000351086420038002c30c3750017001210000000000000","ec01000000078002a04c341086420038002c30c3750017001210000000000000"].map(x => Uint8Array.from(Buffer.from(x,"hex")));
+  const pages = ["ecff000000070002000001e3032000c800fa001e000a1a92229130c07d000800","ec00000000078002a000351086420038002c30c3750017001210000000000000","ec01000000078002a04c341086420038002c30c3750017001210000000000000"].map(x => Uint8Array.from(Buffer.from(x,"hex")));
   const r = kit((req,push) => sendPage(req,push,pages[req[2] === META ? 0 : req[2] + 1]));
   const t = await r.read();
   assert.deepEqual(t.rules,{kind:"3stage",nearCm:800,nearEngy:200,stageT:[250,30,10],
-    stageCap:[6802,8849,23800],s1Vld:32000,div:8});
+    stageCap:[6802,8849,12480],s1Vld:32000,div:8});
   assert.deepEqual(t.frames[0].diag,{stages:13,source:4,rangeCase:2,stop:2,scanMs:76});
   assert.equal(t.frames[0].windowMs,300);
   assert.deepEqual(t.frames[0].peaks,[{cm:34370,snr:56,engy:44},{cm:50037,snr:23,engy:18}]);
   assert.match(echoCsv(t),/343\.70,56,44,300,76,13,4,2,2/);
   for (const line of echoCsv(t).trim().split(/\r?\n/)) assert.equal(line.split(",").length,13);
+});
+
+
+test("未达标的旧 E3 帧不标 S2 命中，真实 S1 达标照常标记", async (t) => {
+  const previous = globalThis.document, items = new Map();
+  const el = id => {
+    if (!items.has(id)) items.set(id, { value:"cm", replaceChildren() { this.innerHTML = ""; }, addEventListener(name, cb) { this[name] = cb; } });
+    return items.get(id);
+  };
+  globalThis.document = { getElementById:el };
+  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
+  const rules = {kind:"3stage", nearCm:800, nearEngy:200, stageT:[250,30,10], stageCap:[6802,8849,12480], s1Vld:32000, div:8};
+  const frame = (index, rangeCase, stop) => ({index,timeMs:100*index,windowMs:0,peaks:[],diag:{scanMs:100,stages:13,source:0,rangeCase,stop}});
+  bindEchoPanel({read:async () => ({generation:9,rules,frames:[frame(0,3,3),frame(1,2,2)]})});
+  await el("bdEchoRead").click();
+  const rows = el("bdEchoRows").innerHTML;
+  assert.match(rows, /未达段阈值/);
+  assert.doesNotMatch(rows, /S2 命中/);
+  assert.match(rows, /S1 命中 · 某段达标/);
 });
