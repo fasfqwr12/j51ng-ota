@@ -93,6 +93,32 @@ test("三段跳段头页带各段阈值/上限，帧里能读出命中段与经�
 });
 
 
+test("S1 摘要只用空的第三峰槽，读页次数不变", async () => {
+  const pairs = [[49824,58,38],[50310,50,32]], count = 6, indices = [];
+  const header = page(META,{count}); header.set([0xe3,3,32,0,200],11); header[31]=2;
+  const frame = (i, peaks, ms, detail) => {
+    const b=page(i,{count,status:0x80,peaks,timeMs:i*50});
+    const bits=13|(4<<6)|(2<<9)|(2<<12)|(ms<<15);
+    b[7]|=((bits>>11)&3)<<6; b[8]|=((bits>>6)&31)<<3; b[10]|=(bits&63)<<2;
+    for (let n=0;n<3;++n) b[11+n*7]|=((bits>>(13+4*n))&15)<<4;
+    if (detail) b.set(detail,28);
+    return b;
+  };
+  const pages=[frame(0,pairs.slice(0,1),139,[0xc1,0,86,47]),frame(1,pairs,138,[0xd2,0,78,52]),
+    frame(2,[...pairs,[61834,0xc100,0x562f]],139),frame(3,pairs,138),
+    frame(4,pairs,138,[0xc1,0,120,40]),frame(5,pairs,400,[0xc8,0,86,255])];
+  const t=await kit((req,push)=>{const i=req[2]; indices.push(i); sendPage(req,push,i===META?header:pages[i]);}).read();
+  assert.deepEqual(indices,[META,0,1,2,3,4,5,META]);
+  assert.deepEqual(t.frames[0].s1Timing,{s0Batches:4,hitBatch:1,startMs:86,elapsedMs:47});
+  assert.deepEqual(t.frames[0].peaks,[{cm:49824,snr:58,engy:38}]);
+  assert.deepEqual(t.frames[1].s1Timing,{s0Batches:5,hitBatch:2,startMs:78,elapsedMs:52});
+  assert.deepEqual(t.frames[2].peaks[2],{cm:61834,snr:0xc100,engy:0x562f});
+  for (const i of [2,3,4]) assert.equal(t.frames[i].s1Timing,undefined);
+  assert.equal(t.frames[5].s1Timing.elapsedMs,255);
+  const csv=echoCsv(t); assert.match(csv,/s0_refine_engy_raw,s1_timing/);
+  assert.match(csv,/S0×4 · S1 第1批 @86\+47 ms/); assert.match(csv,/@86\+≥255 ms/);
+});
+
 test("未达标的旧 E3 帧不标 S2 命中，真实 S1 达标照常标记", async (t) => {
   const previous = globalThis.document, items = new Map();
   const el = id => {
@@ -103,12 +129,13 @@ test("未达标的旧 E3 帧不标 S2 命中，真实 S1 达标照常标记", as
   t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
   const rules = {kind:"3stage", nearCm:800, nearEngy:200, stageT:[250,30,10], stageCap:[6802,8849,12480], s1Vld:32000, div:8};
   const frame = (index, rangeCase, stop) => ({index,timeMs:100*index,windowMs:0,peaks:[],diag:{scanMs:100,stages:13,source:0,rangeCase,stop}});
-  bindEchoPanel({read:async () => ({generation:9,rules,frames:[frame(0,3,3),frame(1,2,2)]})});
+  bindEchoPanel({read:async () => ({generation:9,rules,frames:[frame(0,3,3),{...frame(1,2,2),s1Timing:{s0Batches:4,hitBatch:1,startMs:50,elapsedMs:46}}]})});
   await el("bdEchoRead").click();
   const rows = el("bdEchoRows").innerHTML;
   assert.match(rows, /未达段阈值/);
   assert.doesNotMatch(rows, /S2 命中/);
   assert.match(rows, /S1 命中 · 某段达标/);
+  assert.match(rows, /S0×4 · S1 第1批 @50\+46 ms/);
 });
 
 test("新版候选单独解码和导出，旧版 E3 不把它当结果峰", async () => {

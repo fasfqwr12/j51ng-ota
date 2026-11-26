@@ -1,4 +1,4 @@
-import { echoCsv, echoStages, echoStageName, echoStopName } from "./echo_replay.mjs?v=5";
+import { echoCsv, echoStages, echoStageName, echoStopName, echoS1Summary } from "./echo_replay.mjs?v=9";
 
 /* 测距板既有布局不动；状态、散点和表格都来自一次完整快照。 */
 export function bindEchoPanel(reader) {
@@ -42,7 +42,7 @@ export function bindEchoPanel(reader) {
     if (f.candidate) entries.push({p:f.candidate, label:rules?.candidateV === 2 && f.candidate.stage === 3 ? "S0 预扫候选" : "候选（本帧无结果）", source:echoStageName(f.candidate.stage, rules)});
     if (f.refine) entries.push({p:f.refine.cm ? f.refine : null, label:f.refine.cm ? "S0 复测候选" : "S0 复测无峰", source:"3 S0 复测"});
     if (!entries.length) entries.push({p:null, label:"空"});
-    return entries.map(({p,label,source}) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${label}</td><td>${p ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${f.windowMs ? f.windowMs + " ms" : "—"}</td>${diagCells(f.diag, source)}</tr>`).join("");
+    return entries.map(({p,label,source}) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${label}</td><td>${p ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${f.windowMs ? f.windowMs + " ms" : "—"}</td>${diagCells(f.diag, source)}<td>${echoS1Summary(f.s1Timing)}</td></tr>`).join("");
   }
   function render() {
     const frames = trace?.frames || [], all = frames.flatMap(f => f.peaks);

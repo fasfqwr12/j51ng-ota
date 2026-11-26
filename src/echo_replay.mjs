@@ -114,6 +114,14 @@ function decodePage(bytes, index, metaRules) {
     if (stage && cm) row.candidate = { cm, stage, snr:v.getUint16(16), engy:v.getUint16(21) };
     if (fine & 0x8000) row.refine = { cm:fine & 0x3fff, snr:v.getUint16(28), engy:v.getUint16(30) };
   }
+  /* E3 可选摘要：仅成功 S1 帧，第三峰必须为空；原始实峰永远优先。 */
+  if (metaRules?.kind === "3stage" && extended && diag.stop === 2 && diag.rangeCase === 2 &&
+      (diag.stages & 8) && peaks.length && !(bytes[25] & 15) && !v.getUint16(26) && (bytes[28] & 0x80)) {
+    const s0Batches = (bytes[28] >> 4) & 7, hitBatch = bytes[28] & 15;
+    const startMs = v.getUint16(29), elapsedMs = bytes[31];
+    if (s0Batches <= 6 && hitBatch >= 1 && hitBatch <= 8 && startMs + elapsedMs <= diag.scanMs)
+      row.s1Timing = {s0Batches, hitBatch, startMs, elapsedMs};
+  }
   return row;
 }
 
@@ -259,20 +267,27 @@ export function echoStopName(stop, rules) {
   return names[stop] || "—";
 }
 
+export function echoS1Summary(t) {
+  if (!t) return "—";
+  return `S0×${t.s0Batches} · S1 第${t.hitBatch}批 @${t.startMs}+${t.elapsedMs === 255 ? "≥" : ""}${t.elapsedMs} ms`;
+}
+
 export function echoCsv({ generation, frames, rules }) {
   const base = "generation,frame,time_ms,peak,distance_m,snr_raw,engy_raw,lock_window_ms";
   const extra = ",scan_ms,stages_mask,peak_source_stage,main_case,scan_stop";
   const candidates = !!rules?.candidateV, refined = rules?.candidateV === 2;
   const more = ",candidate_source_stage,candidate_raw_distance_m,candidate_snr_raw,candidate_engy_raw";
   const fine = ",s0_refine_decoded,s0_refine_raw_distance_m,s0_refine_snr_raw,s0_refine_engy_raw";
-  const lines = [base + (rules ? extra : "") + (candidates ? more : "") + (refined ? fine : "")];
-  for (const {index, timeMs, peaks, windowMs, diag, candidate, refine} of frames) {
+  const hasTiming = frames.some(f => !!f.s1Timing);
+  const lines = [base + (rules ? extra : "") + (candidates ? more : "") + (refined ? fine : "") + (hasTiming ? ",s1_timing" : "")];
+  for (const {index, timeMs, peaks, windowMs, diag, candidate, refine, s1Timing} of frames) {
     const prefix = `${generation},${index + 1},${timeMs}`;
     const suffix = (rules ? `,${diag.scanMs},${diag.stages},${diag.source},${diag.rangeCase},${diag.stop}` : "") +
       (candidates ? (candidate ? `,${candidate.stage},${(candidate.cm / 100).toFixed(2)},${candidate.snr},${candidate.engy}` : ",,,,") : "") +
       (refined ? (refine?.cm ? `,1,${(refine.cm / 100).toFixed(2)},${refine.snr},${refine.engy}` : refine ? ",1,,," : ",,,,") : "");
-    if (!peaks.length) lines.push(`${prefix},,,,,${windowMs}${suffix}`);
-    else peaks.forEach((p, i) => lines.push(`${prefix},${i + 1},${(p.cm / 100).toFixed(2)},${p.snr},${p.engy},${windowMs}${suffix}`));
+    const timing = hasTiming ? `,${s1Timing ? echoS1Summary(s1Timing) : ""}` : "";
+    if (!peaks.length) lines.push(`${prefix},,,,,${windowMs}${suffix}${timing}`);
+    else peaks.forEach((p, i) => lines.push(`${prefix},${i + 1},${(p.cm / 100).toFixed(2)},${p.snr},${p.engy},${windowMs}${suffix}${timing}`));
   }
   return lines.join("\r\n") + "\r\n";
 }
