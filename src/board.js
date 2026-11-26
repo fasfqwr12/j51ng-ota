@@ -1,7 +1,7 @@
 import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=12";
 import { bindEchoPanel } from "./echo_panel.mjs?v=12";
-import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=1";
-import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=1";
+import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=2";
+import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=2";
 
 /* ============================================================
  * board.js —— 「测距板」tab：实时监控 + 下发
@@ -237,7 +237,7 @@ import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=1";
   function init() {
     logEl = $("bdLog");
     bindEchoPanel(echoReader);
-  bindTunnelPanel(tunnel, window.__J51NG);
+  bindTunnelPanel(tunnel, window.__J51NG, buildFrame);
     const diagBtn = $("bdTwoPtDiag"), diagOut = $("bdTwoPtResult");
     diagBtn?.addEventListener("click", async () => {
       diagBtn.disabled = true;

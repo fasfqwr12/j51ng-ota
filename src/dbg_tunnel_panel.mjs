@@ -1,18 +1,18 @@
-import { DBG_TUN_APP, createTunnel, openCommand, closeCommand, histCommand, classify, MF } from "./dbg_tunnel.mjs";
+import { DBG_TUN_APP, openCommand, closeCommand, classify, MF } from "./dbg_tunnel.mjs";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
-export function bindTunnelPanel(tunnel, api) {
+export function bindTunnelPanel(tunnel, api, buildFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
   const $ = (id) => document.getElementById(id);
-  const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear"), histBtn = $("bdTunHist");
+  const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear");
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
   let session = 0x1234;
 
   function send(frame) {
     if (!api?.connected()) { status.textContent = "未连接设备"; return; }
-    api.send(DBG_TUN_APP, frame).catch((e) => { status.textContent = e.message; });
+    api.send(DBG_TUN_APP, buildFrame(DBG_TUN_APP, frame)).catch((e) => { status.textContent = e.message; });
   }
 
   openBtn?.addEventListener("click", () => {
@@ -26,11 +26,7 @@ export function bindTunnelPanel(tunnel, api) {
     status.textContent = "已发 CLOSE";
   });
   clearBtn?.addEventListener("click", () => { tunnel.reset(); render(); });
-  histBtn?.addEventListener("click", () => {
-    /* 全图 6.1 KB 只在帧尾发，且需要主控 CFG_STG_FULL_HIST_EN=1 */
-    send(histCommand(session, 0, 0, 0));
-    status.textContent = "已请求全图：等下一条测距帧收尾时发回";
-  });
+
 
   const stageName = (s) => (s === 0 ? "S0" : s === 1 ? "S1" : "S2");
   const cm = (v) => (v ? (v / 100).toFixed(2) + " m" : "—");
@@ -66,7 +62,7 @@ export function bindTunnelPanel(tunnel, api) {
     if (plotEl) {
       const h = last?.hist;
       if (!h || !h.length) {
-        plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发没有全图分片（默认只在请求后抓一次）。` : ""}</p>`;
+        plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发未提供可显示的直方图。` : ""}</p>`;
       } else {
         const w = 100 / h.length;
         const bars = Array.from(h).map((v, i) => {

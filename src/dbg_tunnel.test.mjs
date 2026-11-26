@@ -70,13 +70,13 @@ test("同一个测距帧号的多批记录归到一发里", () => {
   assert.equal(f.records[1].engy, 1500);
 });
 
-test("文本日志按帧归并并保留在全局日志里", () => {
+test("未带帧号的文本只保留在会话日志里", () => {
   const tun = createTunnel();
   const txt = new TextEncoder().encode("[MEAS] pilot engy=900\n");
   tun.push(makeFrame(T.MEAS, 1, 1, measPayload({ frameNo: 5 })));
   tun.push(makeFrame(T.TEXT, 1, 2, txt));
   assert.ok(tun.log.some((l) => l.includes("pilot engy=900")));
-  assert.ok(tun.state.frames.get(5).text.some((l) => l.includes("pilot")));
+  assert.equal(tun.state.frames.get(5).text.length, 0);
 });
 
 test("全图分片按帧号挂上原始字节", () => {
@@ -105,4 +105,23 @@ test("classify 区分四种结局", () => {
   assert.equal(classify({ flags: 0 }), "无峰");
   assert.equal(classify({ flags: MF.HAS_PEAK | MF.REJECTED }), "有峰被拒");
   assert.equal(classify({ flags: MF.HAS_PEAK | MF.HIT }), "命中");
+});
+
+
+test("panel uses outer BLE frame builder before sending OPEN", async () => {
+  const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
+  let click, built, sent;
+  const status = {};
+  const elements = {bdTunnel: {}, bdTunStatus: status, bdTunOpen: {addEventListener: (_, fn) => {click = fn;}}};
+  const oldDoc = globalThis.document, oldInterval = globalThis.setInterval;
+  globalThis.document = {getElementById: id => elements[id]}; globalThis.setInterval = () => 0;
+  try {
+    const outer = Uint8Array.of(0x53, 0xa2);
+    bindTunnelPanel(createTunnel(), {connected: () => true, send: async (code, frame) => {sent = {code, frame};}},
+      (code, inner) => {built = {code, inner}; return outer;});
+    click();
+    assert.equal(built.code, 0x2c);
+    assert.deepEqual(Array.from(built.inner.subarray(0, 5)), [0xaa, 0x55, 0x44, 0x47, 0x11]);
+    assert.deepEqual(sent, {code: 0x2c, frame: outer});
+  } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInterval; }
 });

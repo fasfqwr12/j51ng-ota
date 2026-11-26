@@ -118,8 +118,7 @@ export function createTunnel() {
         if (s) {
           log.push(s);
           if (log.length > 400) log.shift();
-          const newest = [...frames.keys()].sort((a, b) => b - a)[0];
-          if (newest !== undefined) frameOf(newest).text.push(s);
+          // TEXT has no frame ID; keep it in the session log.
         }
         break;
       }
