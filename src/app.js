@@ -77,6 +77,8 @@ const rd16 = (b,o) => (b[o]<<8)|b[o+1];
 
 /* ---------------- 日志 / UI ---------------- */
 let __lastLogMsg="", __lastLogAt=0, __lastLogRepeat=0;
+const LOG_NODE_LIMIT = 400;
+let logScrollPending = false;
 function log(msg, cls=""){
   const box=$("log"), t=new Date().toTimeString().slice(0,8);
   /* 同一句话 2.5 s 内只打一次，重复次数合并到下一行，避免刷屏 */
@@ -94,7 +96,15 @@ function log(msg, cls=""){
   if(cls) d.className=cls;
   d.textContent = t + "  " + msg;
   box.appendChild(d);
-  box.scrollTop = box.scrollHeight;
+  while (box.firstChild && box.childElementCount > LOG_NODE_LIMIT) box.firstChild.remove();
+  if (!logScrollPending) {
+    logScrollPending = true;
+    const schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : setTimeout;
+    schedule(() => {
+      logScrollPending = false;
+      box.scrollTop = box.scrollHeight;
+    });
+  }
 }
 function chip(txt, cls){
   $("chipTxt").textContent=txt;

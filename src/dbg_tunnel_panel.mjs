@@ -2,6 +2,18 @@ import { DBG_TUN_APP, openCommand, closeCommand, classify, MF } from "./dbg_tunn
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
+// 只对已收到的数据做显示聚合，不能把原始字节当作已经解码的 bin。
+export function previewMaxBuckets(samples, limit = 24) {
+  const n = Math.min(samples.length, limit);
+  return Array.from({ length: n }, (_, i) => {
+    const from = Math.floor(i * samples.length / n);
+    const to = Math.floor((i + 1) * samples.length / n);
+    let peak = samples[from];
+    for (let j = from + 1; j < to; j++) peak = Math.max(peak, samples[j]);
+    return { from, to, peak };
+  });
+}
+
 export function bindTunnelPanel(tunnel, api, buildFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
@@ -31,19 +43,28 @@ export function bindTunnelPanel(tunnel, api, buildFrame) {
   const stageName = (s) => (s === 0 ? "S0" : s === 1 ? "S1" : "S2");
   const cm = (v) => (v ? (v / 100).toFixed(2) + " m" : "—");
 
+  const seen = { status: -1, log: -1, data: -1 };
+  const changed = (key) => {
+    const now = tunnel.updates[key];
+    if (seen[key] === now) return false;
+    seen[key] = now;
+    return true;
+  };
   function render() {
+    if (box.closest?.('[hidden]') || box.getClientRects?.().length === 0 || document.hidden) return;
     const st = tunnel.state;
-    const frames = [...st.frames.values()].sort((a, b) => b.frameNo - a.frameNo);
-    const last = frames[0];
-    status.textContent = st.active
-      ? `调试中 · 会话 0x${st.session.toString(16)} · 已收 ${frames.length} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
+    if (changed("status")) status.textContent = st.active
+      ? `调试中 · 会话 0x${st.session.toString(16)} · 已收 近 ${st.frames.size} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
       : (st.ready ? "会话已结束" : "空闲（未进入调试）");
 
-    if (logEl) {
+    if (logEl && changed("log")) {
       logEl.textContent = tunnel.log.slice(-200).join("\n");
       logEl.scrollTop = logEl.scrollHeight;
     }
 
+    if (!changed("data")) return;
+    const frames = [...st.frames.values()].reverse();
+    const last = frames[0];
     if (tableEl) {
       const rows = [];
       for (const f of frames.slice(0, 12)) {
@@ -64,13 +85,14 @@ export function bindTunnelPanel(tunnel, api, buildFrame) {
       if (!h || !h.length) {
         plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发未提供可显示的直方图。` : ""}</p>`;
       } else {
-        const w = 100 / h.length;
-        const bars = Array.from(h).map((v, i) => {
+        const points = previewMaxBuckets(h);
+        const w = 100 / points.length;
+        const bars = points.map(({ from, to, peak: v }, i) => {
           const hh = Math.max(1, Math.round((v / 255) * 90));
-          return `<rect x="${(i * w).toFixed(2)}%" y="${100 - hh}" width="${Math.max(w * 0.8, 0.3).toFixed(2)}%" height="${hh}" fill="#3b65c8"><title>${i}: ${v}</title></rect>`;
+          return `<rect x="${(i * w).toFixed(2)}%" y="${100 - hh}" width="${Math.max(w * 0.8, 0.3).toFixed(2)}%" height="${hh}" fill="#3b65c8"><title>字节 ${from}–${to - 1}：${v}</title></rect>`;
         }).join("");
         plotEl.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:120px">${bars}</svg>`
-          + `<p class="meta">第 ${last.frameNo} 发 · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · 原始 ${last.histLen} B（布局未定，按字节直显）</p>`;
+          + `<p class="meta">第 ${last.frameNo} 发 · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · 局部原始 ${last.histLen} B → ${points.length} 组取最大值（不是直方图 bin）</p>`;
       }
     }
   }

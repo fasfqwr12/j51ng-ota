@@ -78,6 +78,7 @@ const textDecoder = (() => {
  * push() 可以喂任意长度的数据：内部自己拼包、自己找帧头重同步。
  */
 export function createTunnel() {
+  const updates = { status: 0, log: 0, data: 0 };
   let buf = new Uint8Array(0);
   const frames = new Map();       /* frameNo → {frameNo, records[], text, hist} */
   const log = [];                 /* 全局文本行 */
@@ -88,7 +89,11 @@ export function createTunnel() {
 
   function frameOf(no) {
     let f = frames.get(no);
-    if (!f) { f = { frameNo: no, records: [], text: [], hist: null, histLen: 0 }; frames.set(no, f); }
+    if (!f) {
+      if (frames.size >= 24) frames.delete(frames.keys().next().value);
+      f = { frameNo: no, records: [], text: [], hist: null, histLen: 0 };
+      frames.set(no, f);
+    }
     return f;
   }
 
@@ -96,10 +101,12 @@ export function createTunnel() {
     const type = f[4] & 0x0f;
     const plen = f[9];
     const p = f.slice(10, 10 + plen);
+    updates.status++;
     switch (type) {
       case T.READY:
         state.ready = true; state.active = true;
         state.session = f[5] | (f[6] << 8);
+        updates.log++;
         log.push(`[READY] 会话 0x${state.session.toString(16)} · 单片 ${p[1] ?? 0} B · 文本环 ${p[2] ?? 0} B · 记录环 ${p[3] ?? 0}`);
         break;
       case T.ALIVE:
@@ -110,12 +117,16 @@ export function createTunnel() {
       case T.MEAS:
         if (p.length >= MEAS_BYTES) {
           const rec = decodeMeas(p);
-          frameOf(rec.frameNo).records.push(rec);
+          const records = frameOf(rec.frameNo).records;
+          if (records.length >= 64) records.shift();
+          records.push(rec);
+          updates.data++;
         }
         break;
       case T.TEXT: {
         const s = textDecoder.decode(p).replace(/\r/g, "").replace(/\n$/, "");
         if (s) {
+          updates.log++;
           log.push(s);
           if (log.length > 400) log.shift();
           // TEXT has no frame ID; keep it in the session log.
@@ -125,6 +136,7 @@ export function createTunnel() {
       case T.HIST_SEG: {
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
+        updates.data++;
         g.hist = p.slice(4);
         g.histLen = p.length - 4;
         g.histStage = p[2]; g.histBatch = p[3];
@@ -132,6 +144,7 @@ export function createTunnel() {
       }
       case T.CLOSE:
         state.active = false;
+        updates.log++;
         log.push("[CLOSE] 会话结束");
         break;
       default:
@@ -151,7 +164,7 @@ export function createTunnel() {
       if (i + total > buf.length) break;                     /* 半帧：等后续 */
       const crc = crc16(buf, i + 4, 6 + plen);
       if ((buf[i + 10 + plen] | (buf[i + 11 + plen] << 8)) !== crc) {
-        state.badFrames++; i++; continue;                    /* 校验不过：跳过重找 */
+        state.badFrames++; updates.status++; i++; continue;                    /* 校验不过：跳过重找 */
       }
       onFrame(buf.slice(i, i + total));
       i += total;
@@ -160,13 +173,14 @@ export function createTunnel() {
   }
 
   function reset() {
+    updates.status++; updates.log++; updates.data++;
     buf = new Uint8Array(0);
     frames.clear(); log.length = 0;
     state.session = 0; state.ready = false; state.active = false;
     state.drops = 0; state.pending = 0; state.badFrames = 0;
   }
 
-  return { push, reset, state, log, frames };
+  return { push, reset, state, log, frames, updates };
 }
 
 /** 打开/关闭会话的命令帧（网页 → 副板） */

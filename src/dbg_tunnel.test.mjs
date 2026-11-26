@@ -125,3 +125,31 @@ test("panel uses outer BLE frame builder before sending OPEN", async () => {
     assert.deepEqual(sent, {code: 0x2c, frame: outer});
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInterval; }
 });
+
+
+test("preview keeps narrow peaks with at most 24 bars", async () => {
+  const { previewMaxBuckets } = await import("./dbg_tunnel_panel.mjs");
+  const samples = new Uint8Array(161); samples[159] = 250;
+  const bins = previewMaxBuckets(samples);
+  assert.equal(bins.length, 24);
+  assert.equal(bins.at(-1).peak, 250);
+  assert.equal(bins.at(-1).to, 161);
+  assert.deepEqual(previewMaxBuckets([]), []);
+});
+
+test("panel does not rebuild unchanged or hidden measurement view", async () => {
+  const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
+  const tunnel = createTunnel();
+  let writes = 0, visible = true;
+  const elements = {bdTunnel: {getClientRects: () => visible ? [1] : []}, bdTunStatus: {},
+    bdTunTable: {set innerHTML(_) { writes++; }}};
+  const oldDoc = globalThis.document, oldInterval = globalThis.setInterval;
+  globalThis.document = {getElementById: id => elements[id]}; globalThis.setInterval = () => 0;
+  try {
+    const { render } = bindTunnelPanel(tunnel);
+    render(); render(); assert.equal(writes, 1);
+    tunnel.push(makeFrame(T.ALIVE, 1, 0, new Uint8Array(6))); render(); assert.equal(writes, 1);
+    visible = false; tunnel.reset(); render(); assert.equal(writes, 1);
+    visible = true; render(); assert.equal(writes, 2);
+  } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInterval; }
+});
