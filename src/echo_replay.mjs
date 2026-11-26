@@ -284,7 +284,7 @@ export function echoCsv({ generation, frames, rules }) {
     const prefix = `${generation},${index + 1},${timeMs}`;
     const suffix = (rules ? `,${diag.scanMs},${diag.stages},${diag.source},${diag.rangeCase},${diag.stop}` : "") +
       (candidates ? (candidate ? `,${candidate.stage},${(candidate.cm / 100).toFixed(2)},${candidate.snr},${candidate.engy}` : ",,,,") : "") +
-      (refined ? (refine?.cm ? `,1,${(refine.cm / 100).toFixed(2)},${refine.snr},${refine.engy}` : refine ? ",1,,," : ",,,,") : "");
+      (refined ? (refine ? `,1,${refine.cm ? (refine.cm / 100).toFixed(2) : ""},${refine.snr},${refine.engy}` : ",,,,") : "");
     const timing = hasTiming ? `,${s1Timing ? echoS1Summary(s1Timing) : ""}` : "";
     if (!peaks.length) lines.push(`${prefix},,,,,${windowMs}${suffix}${timing}`);
     else peaks.forEach((p, i) => lines.push(`${prefix},${i + 1},${(p.cm / 100).toFixed(2)},${p.snr},${p.engy},${windowMs}${suffix}${timing}`));

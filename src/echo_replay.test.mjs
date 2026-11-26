@@ -166,27 +166,41 @@ test("新版候选单独解码和导出，旧版 E3 不把它当结果峰", asyn
 });
 
 
-test("E3 v2 keeps S0 preview and confirmation separate, including no-peak confirmation", async () => {
-  const meta = page(META, {count:3});
+test("E3 v2 keeps S0 preview and confirmation separate, including no-peak confirmation", async (t) => {
+  const meta = page(META, {count:4});
   meta.set([0xe3,3,32,0,200], 11); meta[31] = 2;
-  const frames = [0, 1, 2].map(i => page(i, {count:3, status:0x80, timeMs:60*i}));
+  const frames = [0, 1, 2, 3].map(i => page(i, {count:4, status:0x80, timeMs:60*i}));
   for (let i=0; i<2; i++) {
     const v=new DataView(frames[i].buffer);
     v.setUint16(14, 0xc3e8); v.setUint16(16, 17); v.setUint16(21, 80);
     v.setUint16(23, i ? 0x95e0 : 0x8000);
-    if (i) { v.setUint16(28, 15); v.setUint16(30, 72); }
+    v.setUint16(28, i ? 15 : 37); v.setUint16(30, i ? 72 : 512);
   }
+  new DataView(frames[3].buffer).setUint16(23, 0x8000);
   const trace = await kit((req,push) => sendPage(req,push,frames[req[2]] ?? meta)).read();
   assert.ok(trace.frames.every(f=>!f.peaks.length && !f.windowMs));
   assert.deepEqual(trace.frames[0].candidate, {cm:1000, stage:3, snr:17, engy:80});
-  assert.deepEqual(trace.frames[0].refine, {cm:0, snr:0, engy:0});
+  assert.deepEqual(trace.frames[0].refine, {cm:0, snr:37, engy:512});
   assert.deepEqual(trace.frames[1].refine, {cm:5600, snr:15, engy:72});
   assert.equal(trace.frames[2].refine, undefined);
-  const [header, emptyFine, both, noFine] = echoCsv(trace).trim().split(/\r?\n/).map(s=>s.split(","));
+  const [header, emptyFine, both, noFine, zeros] = echoCsv(trace).trim().split(/\r?\n/).map(s=>s.split(","));
   assert.equal(header.length,21);
-  assert.deepEqual(emptyFine.slice(-8),["3","10.00","17","80","1","","",""]);
+  assert.deepEqual(emptyFine.slice(-8),["3","10.00","17","80","1","","37","512"]);
   assert.deepEqual(both.slice(-4),["1","56.00","15","72"]);
   assert.deepEqual(noFine.slice(-4),["","","",""]);
+  assert.deepEqual(trace.frames[3].refine, {cm:0, snr:0, engy:0});
+  assert.deepEqual(zeros.slice(-4), ["1","","0","0"]);
+  const previous = globalThis.document, items = new Map();
+  const el = id => {
+    if (!items.has(id)) items.set(id, {value:"cm", replaceChildren(){this.innerHTML="";}, addEventListener(name,cb){this[name]=cb;}});
+    return items.get(id);
+  };
+  globalThis.document = {getElementById:el};
+  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
+  bindEchoPanel({read:async () => trace});
+  await el("bdEchoRead").click();
+  assert.match(el("bdEchoRows").innerHTML, /原始能量）<\/td><td>—<\/td><td>37<\/td><td>512<\/td>/);
+  assert.match(el("bdEchoRows").innerHTML, /原始能量）<\/td><td>—<\/td><td>0<\/td><td>0<\/td>/);
 });
 
 
