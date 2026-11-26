@@ -247,8 +247,8 @@ test("E3 v2 keeps S0 preview and confirmation separate, including no-peak confir
   t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
   bindEchoPanel({read:async () => trace});
   await el("bdEchoRead").click();
-  assert.match(el("bdEchoRows").innerHTML, /原始能量）<\/td><td>—<\/td><td>37<\/td><td>512<\/td>/);
-  assert.match(el("bdEchoRows").innerHTML, /原始能量）<\/td><td>—<\/td><td>0<\/td><td>0<\/td>/);
+  assert.match(el("bdEchoRows").innerHTML, /未解出峰 · 跑 5 批 · 最高能量在第 2 批<\/td><td>—<\/td><td>—<\/td><td>512<\/td>/);
+  assert.match(el("bdEchoRows").innerHTML, /未解出峰 · 跑 0 批 · 最高能量在第 — 批<\/td><td>—<\/td><td>—<\/td><td>0<\/td>/);
 });
 
 

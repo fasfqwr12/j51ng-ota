@@ -43,7 +43,13 @@ export function bindEchoPanel(reader) {
     const rules = trace?.rules;
     const entries = f.peaks.map((p, i) => ({p, label:i+1}));
     if (f.candidate) entries.push({p:f.candidate, label:rules?.candidateV === 2 && f.candidate.stage === 3 ? "S0 预扫候选" : "候选（本帧无结果）", source:echoStageName(f.candidate.stage, rules)});
-    if (f.refine) entries.push({p:f.refine, label:f.refine.cm ? "S0 复测候选" : "S0 未解出峰（原始能量）", source:f.refine.cm ? "3 S0 复测" : "3 S0 无峰诊断"});
+    if (f.refine) {
+      const nb = f.refine.snr & 15, arg = f.refine.snr >> 4;
+      entries.push(f.refine.cm
+        ? {p:f.refine, label:"S0 复测候选", source:"3 S0 复测"}
+        : {p:{cm:0, engy:f.refine.engy, snr:null}, source:"3 S0 无峰诊断",
+           label:`S0 未解出峰 · 跑 ${nb} 批 · 最高能量在第 ${arg || "—"} 批`});
+    }
     if (!entries.length) entries.push({p:null, label:"空"});
     return entries.map(({p,label,source}) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${label}</td><td>${p && p.cm ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${echoLockLabel(f)}</td>${diagCells(f, source)}<td>${echoS1Summary(f.s1Timing)}</td></tr>`).join("");
   }
