@@ -2,6 +2,8 @@
 export const ECHO_READ = 0x2a, ECHO_DATA = 0x2b;
 const META = 0xff, PAGE_SIZE = 32, PART_SIZE = 10, MAX_FRAMES = 41;
 const windows = [0, 300, 1000, 2000];
+const lockKinds = [null, "sky", "roll", "step1", "step2", "multi"];
+const BATCH_BASE = 9;
 const TWO_PT_DIAG = 0x29, TWO_PT_RAW = 0x2a, FLAG_DIAG = 0x2b;
 
 function decodeRawPage(bytes, index) {
@@ -64,33 +66,44 @@ const tooLong = () => error("READ_TIMEOUT", "整轮回读超时，请确认蓝�
 function decodePage(bytes, index, metaRules) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const [tag, at, , , , , status] = bytes;
-  const extended = index !== META && status === DIAG_FRAME;
+  const metaV3 = index === META && bytes[11] === DIAG_META3 && (bytes[31] & 15) === 3;
+  const v3 = metaRules?.batchV === 3;
+  const extended = index !== META && (v3 ? !!(status & DIAG_FRAME) : status === DIAG_FRAME);
   const count = extended ? bytes[7] & 63 : bytes[7];
   if (tag !== 0xec || at !== index || count > MAX_FRAMES) throw new Error("主控回波页格式不匹配");
   if (status === 1) throw error("MAIN_BUSY", "主控仍在测距，请松开 SHOT，等最后一发完成后再读。");
   if (status !== 0 && !extended) throw new Error("回波快照已变化，请松开 SHOT 后重新读取。");
   const generation = v.getUint32(2);
-  const timeMs = extended ? v.getUint16(8) & 0x7ff : v.getUint16(8);
-  const windowMs = windows[extended ? bytes[10] & 3 : bytes[10]];
+  const timeMs = metaV3 ? 0 : extended ? v.getUint16(8) & 0x7ff : v.getUint16(8);
+  const windowMs = windows[metaV3 ? 0 : extended ? bytes[10] & 3 : bytes[10]];
   if (timeMs > 2000 || windowMs === undefined || (index !== META && index >= count)) {
     throw new Error("回波页的时间或索引不合法");
   }
   if (index === META) {
-    let rules = null;
+    let rules = null, lock;
     if (bytes[11] === DIAG_META3) {
       rules = { kind:"3stage",
         nearCm:v.getUint16(12), nearEngy:v.getUint16(14),
         stageT:[v.getUint16(16), v.getUint16(18), v.getUint16(20)],
         stageCap:[v.getUint16(22), v.getUint16(24), v.getUint16(26)],
         s1Vld:v.getUint16(28), div:bytes[30] };
-      if (bytes[31] === 1 || bytes[31] === 2) rules.candidateV = bytes[31];
+      if (metaV3) {
+        rules.candidateV = 2;
+        rules.batchV = 3;
+        const code = bytes[10], cm = v.getUint16(8), s1Batch = bytes[31] >> 4;
+        if (code) {
+          const frame = (code - 1) % MAX_FRAMES, kind = lockKinds[1 + Math.floor((code - 1) / MAX_FRAMES)];
+          if (!kind || frame >= count || !cm || cm > 50000 || s1Batch >= BATCH_BASE) throw new Error("锁旗摘要不合法");
+          lock = {index:frame, kind, cm, s1Batch};
+        } else if (cm || s1Batch) throw new Error("锁旗摘要不合法");
+      } else if (bytes[31] === 1 || bytes[31] === 2) rules.candidateV = bytes[31];
     } else if (bytes[11] === DIAG_META) {
       rules = { kind:"pilot",
         nearCm:v.getUint16(12), nearEngy:v.getUint16(14), minShots:v.getUint16(16),
         strongSnr:v.getUint16(18), snrNear:v.getUint16(20), snrFar:v.getUint16(22),
         splitM:v.getUint16(24), sweepMs:v.getUint16(26), enhanceM:v.getUint16(28), pilotPeaks:bytes[30] };
     }
-    return {index, generation, count, rules, diagTag:bytes[11]};
+    return {index, generation, count, rules, lock, diagTag:bytes[11]};
   }
   let bits = extended ? (bytes[10] >> 2) | ((bytes[8] >> 3) << 6) | ((bytes[7] >> 6) << 11) : 0;
   const peaks = [];
@@ -114,8 +127,19 @@ function decodePage(bytes, index, metaRules) {
     if (stage && cm) row.candidate = { cm, stage, snr:v.getUint16(16), engy:v.getUint16(21) };
     if (fine & 0x8000) row.refine = { cm:fine & 0x3fff, snr:v.getUint16(28), engy:v.getUint16(30) };
   }
-  /* E3 可选摘要：仅成功 S1 帧，第三峰必须为空；原始实峰永远优先。 */
-  if (metaRules?.kind === "3stage" && extended && diag.stop === 2 && diag.rangeCase === 2 &&
+  /* v3 批次在状态字中，不受第三峰占槽或耗时摘要缺失影响。 */
+  if (v3 && extended) {
+    const code = status & 127, hitBatch = Math.floor(code / BATCH_BASE), peakBatch = code % BATCH_BASE;
+    if (hitBatch >= BATCH_BASE || (hitBatch && (diag.stop !== 2 || diag.rangeCase !== 2 || !(diag.stages & 8))) ||
+        (peakBatch && (!peaks.length || diag.source !== 4))) throw new Error("S1 批次摘要与帧不符");
+    if (hitBatch) row.s1HitBatch = hitBatch;
+    if (peakBatch) row.s1PeakBatch = peakBatch;
+    if (hitBatch && peaks.length && peaks.length < 3) {
+      const startMs = v.getUint16(29), elapsedMs = bytes[31];
+      if (startMs + elapsedMs <= diag.scanMs)
+        row.s1Timing = {s0Batches:bytes[28], hitBatch, startMs, elapsedMs};
+    }
+  } else if (metaRules?.kind === "3stage" && extended && diag.stop === 2 && diag.rangeCase === 2 &&
       (diag.stages & 8) && peaks.length && !(bytes[25] & 15) && !v.getUint16(26) && (bytes[28] & 0x80)) {
     const s0Batches = (bytes[28] >> 4) & 7, hitBatch = bytes[28] & 15;
     const startMs = v.getUint16(29), elapsedMs = bytes[31];
@@ -214,14 +238,26 @@ export function createEchoReader(send, { timeoutMs = 3500, totalMs = 45000, retr
       }
       if (frames.length) await page(META, undefined, tail => {
         check(tail);
-        if (tail.diagTag !== meta.diagTag || JSON.stringify(tail.rules) !== JSON.stringify(meta.rules)) {
+        if (tail.diagTag !== meta.diagTag || JSON.stringify(tail.rules) !== JSON.stringify(meta.rules) ||
+            JSON.stringify(tail.lock) !== JSON.stringify(meta.lock)) {
           throw new Error("回波诊断头在读取期间变化，请重新读取。");
         }
       });
       /* 仅放弃可选诊断；每帧基础数据仍必须通过帧号、快照、时间及首尾校验。 */
       if (diagnosticWarning) {
-        for (const frame of frames) { frame.diag = null; delete frame.candidate; delete frame.refine; }
+        for (const frame of frames) {
+          frame.diag = null; delete frame.candidate; delete frame.refine;
+          delete frame.s1Timing; delete frame.s1HitBatch; delete frame.s1PeakBatch;
+        }
         return { generation: meta.generation, frames, rules:null, diagnosticWarning };
+      }
+      if (meta.lock) {
+        const f = frames[meta.lock.index];
+        const multi = meta.lock.kind === "multi";
+        if (multi ? (f.windowMs || f.peaks.length < 2 || f.peaks[0].cm !== meta.lock.cm ||
+                     (f.s1PeakBatch ?? 0) !== meta.lock.s1Batch) : !f.windowMs)
+          throw new Error("锁旗摘要与触发帧不符");
+        f.lock = meta.lock;
       }
       return { generation: meta.generation, frames, rules: meta.rules };
     } catch (e) {
@@ -267,6 +303,13 @@ export function echoStopName(stop, rules) {
   return names[stop] || "—";
 }
 
+export function echoLockLabel(f) {
+  const l = f.lock;
+  if (!l) return f.windowMs ? `${f.windowMs} ms` : "—";
+  const label = {sky:"空→有→空锁旗", roll:"滑窗锁旗", step1:"阶梯快锁", step2:"阶梯复现锁旗", multi:"当帧多峰锁旗"};
+  return `${label[l.kind]} · ${(l.cm / 100).toFixed(2)} m${l.s1Batch ? ` · ${l.kind === "multi" ? "" : "参考 "}S1 第${l.s1Batch}批回波` : ""}${f.windowMs ? ` · ${f.windowMs} ms 窗` : ""}`;
+}
+
 export function echoS1Summary(t) {
   if (!t) return "—";
   return `S0×${t.s0Batches} · S1 第${t.hitBatch}批 @${t.startMs}+${t.elapsedMs === 255 ? "≥" : ""}${t.elapsedMs} ms`;
@@ -279,13 +322,16 @@ export function echoCsv({ generation, frames, rules }) {
   const more = ",candidate_source_stage,candidate_raw_distance_m,candidate_snr_raw,candidate_engy_raw";
   const fine = ",s0_refine_decoded,s0_refine_raw_distance_m,s0_refine_snr_raw,s0_refine_engy_raw";
   const hasTiming = frames.some(f => !!f.s1Timing);
-  const lines = [base + (rules ? extra : "") + (candidates ? more : "") + (refined ? fine : "") + (hasTiming ? ",s1_timing" : "")];
-  for (const {index, timeMs, peaks, windowMs, diag, candidate, refine, s1Timing} of frames) {
+  const hasBatch = rules?.batchV === 3;
+  const batch = ",s1_hit_batch,s1_echo_batch,lock_kind,locked_distance_m,lock_s1_echo_batch";
+  const lines = [base + (rules ? extra : "") + (candidates ? more : "") + (refined ? fine : "") + (hasTiming ? ",s1_timing" : "") + (hasBatch ? batch : "")];
+  for (const {index, timeMs, peaks, windowMs, diag, candidate, refine, s1Timing, s1HitBatch, s1PeakBatch, lock} of frames) {
     const prefix = `${generation},${index + 1},${timeMs}`;
     const suffix = (rules ? `,${diag.scanMs},${diag.stages},${diag.source},${diag.rangeCase},${diag.stop}` : "") +
       (candidates ? (candidate ? `,${candidate.stage},${(candidate.cm / 100).toFixed(2)},${candidate.snr},${candidate.engy}` : ",,,,") : "") +
       (refined ? (refine ? `,1,${refine.cm ? (refine.cm / 100).toFixed(2) : ""},${refine.snr},${refine.engy}` : ",,,,") : "");
-    const timing = hasTiming ? `,${s1Timing ? echoS1Summary(s1Timing) : ""}` : "";
+    const timing = (hasTiming ? `,${s1Timing ? echoS1Summary(s1Timing) : ""}` : "") +
+      (hasBatch ? `,${s1HitBatch ?? ""},${s1PeakBatch ?? ""},${lock?.kind ?? ""},${lock ? (lock.cm / 100).toFixed(2) : ""},${lock?.s1Batch || ""}` : "");
     if (!peaks.length) lines.push(`${prefix},,,,,${windowMs}${suffix}${timing}`);
     else peaks.forEach((p, i) => lines.push(`${prefix},${i + 1},${(p.cm / 100).toFixed(2)},${p.snr},${p.engy},${windowMs}${suffix}${timing}`));
   }

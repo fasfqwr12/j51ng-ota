@@ -1,4 +1,4 @@
-import { echoCsv, echoStages, echoStageName, echoStopName, echoS1Summary } from "./echo_replay.mjs?v=10";
+import { echoCsv, echoStages, echoStageName, echoStopName, echoS1Summary, echoLockLabel } from "./echo_replay.mjs?v=11";
 
 /* 测距板既有布局不动；状态、散点和表格都来自一次完整快照。 */
 export function bindEchoPanel(reader) {
@@ -22,19 +22,22 @@ export function bindEchoPanel(reader) {
     }).join("");
     const dots = frames.map(f => {
       const px = x(f.timeMs);
-      const mark = f.windowMs ? `<path d="M${px} 18V116" stroke="#ac5522" stroke-dasharray="4 3"><title>锁定：${f.timeMs} ms，${f.windowMs} ms 窗</title></path>` : "";
+      const mark = f.lock || f.windowMs ? `<path d="M${px} 18V116" stroke="#ac5522" stroke-dasharray="4 3"><title>${f.timeMs} ms · ${echoLockLabel(f)}</title></path>` : "";
       if (!f.peaks.length) return `${mark}<circle cx="${px}" cy="120" r="3" fill="currentColor" opacity=".5"><title>${f.timeMs} ms ${f.candidate || f.refine ? "采测诊断见表" : "空帧"}</title></circle>`;
       return mark + f.peaks.map((p, i) => `<circle cx="${px}" cy="${y(value(p))}" r="4" fill="${colors[i]}"><title>${f.timeMs} ms · 峰${i+1} · ${meters(p)} m · SNR ${p.snr} · Engy ${p.engy}</title></circle>`).join("");
     }).join("");
     $("Plot").innerHTML = `<svg viewBox="0 0 640 150" role="img" aria-label="逐帧回波散点图"><g fill="currentColor" font-size="12">${grid}${dots}<text x="59" y="138">0 ms</text>${last ? `<text x="596" y="138" text-anchor="end">${last} ms</text>` : ""}</g></svg>`;
   }
-  function diagCells(d, source) {
+  function diagCells(f, source) {
+    const d = f.diag;
     if (!d) return "<td>—</td>".repeat(4);
     const rules = trace?.rules;
-    const scope = rules?.kind === "3stage"
-      ? (d.stop === 2 && d.rangeCase >= 1 && d.rangeCase <= 3 ? `S${d.rangeCase - 1} 命中 · ` : "")
-      : (d.rangeCase ? `档 ${d.rangeCase} · ` : "");
-    return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages, rules)}</td><td>${source ?? echoStageName(d.source, rules)}</td><td>${scope}${echoStopName(d.stop, rules)}</td>`;
+    const hit = f.s1HitBatch ?? f.s1Timing?.hitBatch;
+    const stop = rules?.kind === "3stage" && d.stop === 2 && d.rangeCase >= 1 && d.rangeCase <= 3
+      ? `S${d.rangeCase - 1}${d.rangeCase === 2 && hit ? ` 第${hit}批` : ""} 达标`
+      : `${rules?.kind !== "3stage" && d.rangeCase ? `档 ${d.rangeCase} · ` : ""}${echoStopName(d.stop, rules)}`;
+    const echo = source ?? (f.s1PeakBatch ? `4 S1 第${f.s1PeakBatch}批` : echoStageName(d.source, rules));
+    return `<td>${d.scanMs === 1023 ? "≥1023" : d.scanMs}</td><td>${echoStages(d.stages, rules)}</td><td>${echo}</td><td>${stop}</td>`;
   }
   function tableRows(f) {
     const rules = trace?.rules;
@@ -42,7 +45,7 @@ export function bindEchoPanel(reader) {
     if (f.candidate) entries.push({p:f.candidate, label:rules?.candidateV === 2 && f.candidate.stage === 3 ? "S0 预扫候选" : "候选（本帧无结果）", source:echoStageName(f.candidate.stage, rules)});
     if (f.refine) entries.push({p:f.refine, label:f.refine.cm ? "S0 复测候选" : "S0 未解出峰（原始能量）", source:f.refine.cm ? "3 S0 复测" : "3 S0 无峰诊断"});
     if (!entries.length) entries.push({p:null, label:"空"});
-    return entries.map(({p,label,source}) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${label}</td><td>${p && p.cm ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${f.windowMs ? f.windowMs + " ms" : "—"}</td>${diagCells(f.diag, source)}<td>${echoS1Summary(f.s1Timing)}</td></tr>`).join("");
+    return entries.map(({p,label,source}) => `<tr><td>${f.index+1}</td><td>${f.timeMs}</td><td>${label}</td><td>${p && p.cm ? meters(p) : "—"}</td><td>${p?.snr ?? "—"}</td><td>${p?.engy ?? "—"}</td><td>${echoLockLabel(f)}</td>${diagCells(f, source)}<td>${echoS1Summary(f.s1Timing)}</td></tr>`).join("");
   }
   function render() {
     const frames = trace?.frames || [], all = frames.flatMap(f => f.peaks);
@@ -70,7 +73,7 @@ export function bindEchoPanel(reader) {
       `4 有峰的剩余档；5 预扫无峰。5 复扫／6 增强：长按关闭，短按仍按原规则（增强距离门槛 ${rules.enhanceM} m）。`;
     $("Table").hidden = !frames.length;
     csv.disabled = !frames.length;
-    $("Stats").textContent = frames.length ? `${frames.length} 帧 · ${frames.filter(f=>!f.peaks.length && !f.candidate && !f.refine).length} 空帧 · ${all.length} 结果峰${rules?.candidateV ? ` · ${frames.filter(f=>f.candidate || f.refine).length} 诊断帧` : ""} · ${frames.some(f=>f.windowMs) ? "有锁定" : "未锁定"}｜距离 ${range("cm", 100)} m · SNR ${range("snr")} · Engy ${range("engy")}` : "";
+    $("Stats").textContent = frames.length ? `${frames.length} 帧 · ${frames.filter(f=>!f.peaks.length && !f.candidate && !f.refine).length} 空帧 · ${all.length} 结果峰${rules?.candidateV ? ` · ${frames.filter(f=>f.candidate || f.refine).length} 诊断帧` : ""} · ${frames.some(f=>f.lock || f.windowMs) ? "有锁定" : "未锁定"}｜距离 ${range("cm", 100)} m · SNR ${range("snr")} · Engy ${range("engy")}` : "";
     $("Rows").innerHTML = frames.map(tableRows).join("");
     plot();
   }

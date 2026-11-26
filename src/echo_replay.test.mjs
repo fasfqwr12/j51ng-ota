@@ -134,8 +134,56 @@ test("未达标的旧 E3 帧不标 S2 命中，真实 S1 达标照常标记", as
   const rows = el("bdEchoRows").innerHTML;
   assert.match(rows, /未达段阈值/);
   assert.doesNotMatch(rows, /S2 命中/);
-  assert.match(rows, /S1 命中 · 某段达标/);
+  assert.match(rows, /S1 第1批 达标/);
   assert.match(rows, /S0×4 · S1 第1批 @50\+46 ms/);
+});
+
+test("E3 v3 同帧多峰锁区分 S1 达标批、回波批，三峰不挤掉源批次", async (t) => {
+  const count=2, header=page(META,{count}), mv=new DataView(header.buffer);
+  header[11]=0xe3; header[31]=0x23; header[10]=4*41+2;
+  mv.setUint16(8,34730);
+  const pairs=[[34730,75,24],[50438,43,14]];
+  const make=(i,peaks,hit,source)=>{
+    const b=page(i,{count,status:0x80+9*hit+source,timeMs:132*i,peaks});
+    const bits=13|(4<<6)|(2<<9)|(2<<12)|(124<<15);
+    b[7]|=((bits>>11)&3)<<6; b[8]|=((bits>>6)&31)<<3; b[10]|=(bits&63)<<2;
+    for(let n=0;n<3;n++) b[11+7*n]|=((bits>>(13+4*n))&15)<<4;
+    return b;
+  };
+  const single=make(0,[[49332,94,20]],2,2), multi=make(1,[...pairs,[70000,65535,65535]],3,2);
+  single.set([8,0,80,44],28);
+  const indices=[];
+  const trace=await kit((req,push)=>{indices.push(req[2]);sendPage(req,push,[single,multi][req[2]]??header);}).read();
+  assert.deepEqual(indices,[META,0,1,META]);
+  assert.equal(trace.frames[0].lock,undefined);
+  assert.deepEqual(trace.frames[0].s1Timing,{s0Batches:8,hitBatch:2,startMs:80,elapsedMs:44});
+  assert.deepEqual(trace.frames[1].lock,{index:1,kind:"multi",cm:34730,s1Batch:2});
+  assert.equal(trace.frames[1].s1HitBatch,3);
+  assert.equal(trace.frames[1].s1PeakBatch,2);
+  assert.equal(trace.frames[1].windowMs,0);
+  assert.deepEqual(trace.frames[1].peaks[2],{cm:70000,snr:65535,engy:65535});
+  assert.equal(trace.frames[1].s1Timing,undefined);
+  assert.match(echoCsv(trace),/,3,2,multi,347\.30,2\r/);
+  const previous=globalThis.document, items=new Map();
+  const el=id=>{if(!items.has(id))items.set(id,{value:"cm",replaceChildren(){},addEventListener(name,cb){this[name]=cb;}});return items.get(id);};
+  globalThis.document={getElementById:el};
+  t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
+  bindEchoPanel({read:async()=>trace}); await el("bdEchoRead").click();
+  const rows=el("bdEchoRows").innerHTML;
+  assert.match(rows,/当帧多峰锁旗 · 347\.30 m · S1 第2批回波/);
+  assert.match(rows,/4 S1 第2批<\/td><td>S1 第3批 达标/);
+  assert.match(el("bdEchoStats").textContent,/有锁定/);
+  mv.setUint16(8,34731);
+  await assert.rejects(kit((req,push)=>sendPage(req,push,[single,multi][req[2]]??header)).read(),/锁旗摘要与触发帧不符/);
+});
+
+test("E3 v3 滑窗触发帧是远峰时显示真实的历史锁距", async () => {
+  const meta=page(META,{count:1}), frame=page(0,{count:1,status:0x80,win:2,peaks:[[49715,61,24]]});
+  meta[11]=0xe3; meta[31]=0x33; meta[10]=3*41+1; new DataView(meta.buffer).setUint16(8,34709);
+  const trace=await kit((req,push)=>sendPage(req,push,req[2]===META?meta:frame)).read();
+  assert.deepEqual(trace.frames[0].lock,{index:0,kind:"step2",cm:34709,s1Batch:3});
+  assert.equal(trace.frames[0].peaks[0].cm,49715);
+  assert.equal(trace.frames[0].windowMs,1000);
 });
 
 test("新版候选单独解码和导出，旧版 E3 不把它当结果峰", async () => {
