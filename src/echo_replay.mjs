@@ -69,6 +69,8 @@ function decodePage(bytes, index, metaRules) {
   const metaV3 = index === META && bytes[11] === DIAG_META3 && (bytes[31] & 15) === 3;
   const v3 = metaRules?.batchV === 3;
   const extended = index !== META && (v3 ? !!(status & DIAG_FRAME) : status === DIAG_FRAME);
+  /* 0xB? 标记的帧不是峰数据，而是 S0 排查版的每批能量表。 */
+  const batchPage = index !== META && (bytes[31] >> 4) === 0xb;
   const count = extended ? bytes[7] & 63 : bytes[7];
   if (tag !== 0xec || at !== index || count > MAX_FRAMES) throw new Error("主控回波页格式不匹配");
   if (status === 1) throw error("MAIN_BUSY", "主控仍在测距，请松开 SHOT，等最后一发完成后再读。");
@@ -110,7 +112,7 @@ function decodePage(bytes, index, metaRules) {
   for (let i = 11, n = 0; i < PAGE_SIZE; i += 7, ++n) {
     if (extended) bits |= (bytes[i] >> 4) << (13 + 4 * n);
     const cm = (extended ? bytes[i] & 15 : bytes[i]) * 65536 + v.getUint16(i + 1);
-    if (cm) peaks.push({ cm, snr: v.getUint16(i + 3), engy: v.getUint16(i + 5) });
+    if (cm && !batchPage) peaks.push({ cm, snr: v.getUint16(i + 3), engy: v.getUint16(i + 5) });
   }
   const diag = extended ? {
     stages:bits & 63, source:(bits >> 6) & 7, rangeCase:(bits >> 9) & 7,
@@ -126,6 +128,14 @@ function decodePage(bytes, index, metaRules) {
     const stage = entry >> 14, cm = entry & 0x3fff;
     if (stage && cm) row.candidate = { cm, stage, snr:v.getUint16(16), engy:v.getUint16(21) };
     if (fine & 0x8000) row.refine = { cm:fine & 0x3fff, snr:v.getUint16(28), engy:v.getUint16(30) };
+  }
+  /* S0 排查版：无结果帧的每批能量表，标记 0xB0|批数。 */
+  if (extended && !peaks.length && (bytes[31] >> 4) === 0xb) {
+    row.s0Batches = {
+      engy:Array.from({length:8}, (_, i) => v.getUint16(11 + 2 * i)),
+      vld:bytes[27], n:bytes[31] & 15, cm:v.getUint16(29)
+    };
+    delete row.candidate; delete row.refine;
   }
   /* v3 批次在状态字中，不受第三峰占槽或耗时摘要缺失影响。 */
   if (v3 && extended) {
