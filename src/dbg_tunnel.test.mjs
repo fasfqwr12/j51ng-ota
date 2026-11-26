@@ -1,0 +1,108 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { T, MF, makeFrame, createTunnel, classify, openCommand, histCommand } from "./dbg_tunnel.mjs";
+
+/* 造一条 MEAS 记录载荷（22 B 小端，和固件 dbg_meas_rec_t 一致） */
+function measPayload({ frameNo = 1, stage = 0, batch = 1, shots = 128, dist = 0, engy = 0, snr = 0, flags = 0, stop = 2, bins = new Array(8).fill(0) }) {
+  const p = new Uint8Array(22);
+  p[0] = frameNo & 0xff; p[1] = frameNo >> 8;
+  p[2] = stage; p[3] = batch;
+  p[4] = shots & 0xff; p[5] = shots >> 8;
+  p[6] = dist & 0xff; p[7] = dist >> 8;
+  p[8] = engy & 0xff; p[9] = engy >> 8;
+  p[10] = snr & 0xff; p[11] = snr >> 8;
+  p[12] = flags; p[13] = stop;
+  p.set(bins, 14);
+  return p;
+}
+
+test("OPEN 帧带正确帧头和校验", () => {
+  const f = openCommand(0x1234);
+  assert.equal(f[0], 0xaa); assert.equal(f[1], 0x55); assert.equal(f[2], 0x44); assert.equal(f[3], 0x47);
+  assert.equal(f[4] & 0x0f, T.OPEN);
+  assert.equal(f[5], 0x34); assert.equal(f[6], 0x12);
+  assert.equal(f.length, 12);
+});
+
+test("半帧分两次喂进来也能拼回来", () => {
+  const tun = createTunnel();
+  const frame = makeFrame(T.MEAS, 0x1234, 1, measPayload({ frameNo: 7, dist: 812 }));
+  tun.push(frame.slice(0, 7));
+  assert.equal(tun.state.frames.size, 0, "半帧不该产出记录");
+  tun.push(frame.slice(7));
+  const f = tun.state.frames.get(7);
+  assert.ok(f, "整帧到达后应有第 7 发");
+  assert.equal(f.records.length, 1);
+  assert.equal(f.records[0].distCm, 812);
+});
+
+test("坏校验的帧被丢掉并计数", () => {
+  const tun = createTunnel();
+  const frame = makeFrame(T.MEAS, 0x1234, 1, measPayload({ frameNo: 9 }));
+  frame[frame.length - 1] ^= 0xff;
+  tun.push(frame);
+  assert.equal(tun.state.frames.size, 0);
+  assert.equal(tun.state.badFrames, 1);
+});
+
+test("READY 置会话并带到状态上", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.READY, 0x1234, 0, new Uint8Array([1, 224, 0, 8, 0, 0])));
+  assert.equal(tun.state.ready, true);
+  assert.equal(tun.state.active, true);
+  assert.equal(tun.state.session, 0x1234);
+});
+
+test("ALIVE 带出丢包与待发计数", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.ALIVE, 1, 0, new Uint8Array([0x10, 0x00, 0x05, 0x00, 3, 3])));
+  assert.equal(tun.state.pending, 16);
+  assert.equal(tun.state.drops, 5);
+});
+
+test("同一个测距帧号的多批记录归到一发里", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.MEAS, 1, 1, measPayload({ frameNo: 3, batch: 1, shots: 128, engy: 900, flags: MF.HAS_PEAK })));
+  tun.push(makeFrame(T.MEAS, 1, 2, measPayload({ frameNo: 3, batch: 2, shots: 256, engy: 1500, flags: MF.HAS_PEAK })));
+  const f = tun.state.frames.get(3);
+  assert.equal(f.records.length, 2);
+  assert.equal(f.records[1].shots, 256);
+  assert.equal(f.records[1].engy, 1500);
+});
+
+test("文本日志按帧归并并保留在全局日志里", () => {
+  const tun = createTunnel();
+  const txt = new TextEncoder().encode("[MEAS] pilot engy=900\n");
+  tun.push(makeFrame(T.MEAS, 1, 1, measPayload({ frameNo: 5 })));
+  tun.push(makeFrame(T.TEXT, 1, 2, txt));
+  assert.ok(tun.log.some((l) => l.includes("pilot engy=900")));
+  assert.ok(tun.state.frames.get(5).text.some((l) => l.includes("pilot")));
+});
+
+test("全图分片按帧号挂上原始字节", () => {
+  const tun = createTunnel();
+  const raw = new Uint8Array(161).map((_, i) => i & 0xff);
+  const seg = new Uint8Array(4 + raw.length);
+  seg[0] = 6; seg[1] = 0; seg[2] = 0; seg[3] = 2;
+  seg.set(raw, 4);
+  tun.push(makeFrame(T.HIST_SEG, 1, 3, seg));
+  const f = tun.state.frames.get(6);
+  assert.equal(f.histLen, 161);
+  assert.equal(f.histBatch, 2);
+  assert.equal(f.hist[10], 10);
+});
+
+test("HIST_REQ 命令带阶段/批号/偏移", () => {
+  const f = histCommand(0x1234, 0, 2, 161);
+  assert.equal(f[4] & 0x0f, T.HIST_REQ);
+  assert.equal(f[9], 4);
+  assert.equal(f[10], 0); assert.equal(f[11], 2);
+  assert.equal(f[12], 161 & 0xff); assert.equal(f[13], 161 >> 8);
+});
+
+test("classify 区分四种结局", () => {
+  assert.equal(classify({ flags: MF.SCAN_FAILED }), "采集失败");
+  assert.equal(classify({ flags: 0 }), "无峰");
+  assert.equal(classify({ flags: MF.HAS_PEAK | MF.REJECTED }), "有峰被拒");
+  assert.equal(classify({ flags: MF.HAS_PEAK | MF.HIT }), "命中");
+});

@@ -1,5 +1,7 @@
 import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=12";
 import { bindEchoPanel } from "./echo_panel.mjs?v=12";
+import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=1";
+import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=1";
 
 /* ============================================================
  * board.js —— 「测距板」tab：实时监控 + 下发
@@ -116,6 +118,7 @@ import { bindEchoPanel } from "./echo_panel.mjs?v=12";
   function onFrame(cmd, payload) {
     const u8 = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
     if (cmd === ECHO_DATA) { echoReader.push(u8); return; }
+    if (cmd === DBG_TUN_APP) { tunnel.push(u8); return; }
     const le16 = () => (u8.length >= 2 ? (u8[0] | (u8[1] << 8)) : null);
 
     switch (cmd) {
@@ -218,6 +221,9 @@ import { bindEchoPanel } from "./echo_panel.mjs?v=12";
     return false;
   }
 
+  /* 调试直通：主控推上来的 AA554447 帧，只归并、不解释直方图布局 */
+  const tunnel = createTunnel();
+
   const echoReader = createEchoReader(async (payload) => {
     const api = window.__J51NG, frame = buildFrame(ECHO_READ, payload);
     if (api?.connected()) return api.send(ECHO_READ, frame);
@@ -231,6 +237,7 @@ import { bindEchoPanel } from "./echo_panel.mjs?v=12";
   function init() {
     logEl = $("bdLog");
     bindEchoPanel(echoReader);
+  bindTunnelPanel(tunnel, window.__J51NG);
     const diagBtn = $("bdTwoPtDiag"), diagOut = $("bdTwoPtResult");
     diagBtn?.addEventListener("click", async () => {
       diagBtn.disabled = true;
