@@ -216,9 +216,19 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     series.forEach((s, i) => { if (i % Math.ceil(n / 8) === 0) accCtx.fillText(`B${s.batch}`, X(i) - 6, H - 6 + 0); });
   }
 
+  /* 没有 161 B 整图时，用该帧最强批的 32 点缩略顶上，保证每发都有图 */
+  function bestAccBins(frame) {
+    const acc = frame?.acc;
+    if (!acc || !acc.length) return null;
+    const best = acc.reduce((a, b) => (b.peakVal > a.peakVal ? b : a));
+    const arr = Uint8Array.from(best.bins);
+    arr.batch = best.batch;
+    return arr;
+  }
+
   function drawHist(frame, hoverIdx = -1) {
     if (!ensureCanvas() || !ctx) return;
-    const h = frame?.hist;
+    const h = frame?.hist || bestAccBins(frame);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const W = plotEl.clientWidth || 640, H = 340;
     if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
@@ -236,10 +246,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       ctx.fillText("没有已收齐的图：点「抓下一发」，接单后长按 SHOT", pad.l, H / 2);
       hoverBox.textContent = ""; lastDraw = null; return;
     }
-    const raw = frame.histKind === "raw";
+    const raw = frame.histKind === "raw" || !frame.hist;
+    if (!frame.hist && h.batch !== undefined) frame = { ...frame, histBatch: h.batch, histRes: frame.acc?.find((s) => s.batch === h.batch)?.res };
     const axis = raw ? "字节" : "分组";
     const pts = Array.from(h, (v, i) => ({ from: i, peak: v }));
-    if (hoverIdx < 0) hoverBox.textContent = raw ? `#${frame.frameNo} · S0 B1 · RES${frame.histRes} · ${h.length} B · 横轴：字节位置` : "旧版抽点图 · 横轴：分组";
+    if (hoverIdx < 0) hoverBox.textContent = raw
+      ? `帧 #${frame.frameNo} · S0 第 ${frame.histBatch} 批 · 档位 RES${frame.histRes ?? "?"} · ${frame.hist ? h.length + " B" : "32 点缩略"} · 横轴：` + (frame.hist ? "字节位置" : "缩略组")
+      : "旧版抽点图 · 横轴：分组";
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
     const bw = plotW / pts.length;
@@ -338,7 +351,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         const ok = !!best;
         rows.push(`<div class="tunRow${f.frameNo === picked ? " sel" : ""}" data-no="${f.frameNo}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${f.frameNo === picked ? "background:#eef3ff;font-weight:600" : ""}">`
           + `<b>#${f.frameNo}</b> ${any ? cm(any.distCm) : "—"} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
-          + `${f.hist ? ' <span style="color:#3b65c8">图</span>' : ""}</div>`);
+          + `${f.hist ? ' <span style="color:#3b65c8">图</span>' : (f.acc?.length ? ' <span style="color:#7a8ba0">缩</span>' : "")}`
+          + `${f.acc?.length ? ` <span style="color:#999">${f.acc.length}批</span>` : ""}</div>`);
       }
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }

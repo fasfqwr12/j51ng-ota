@@ -88,16 +88,16 @@ test("流式抓图：接单常驻、32 点批次摘要、完整 161 B 带帧号"
   assert.equal(tun.state.capture.code, 1);
 
   /* 每累加一批：42 B 摘要 */
-  const acc = Uint8Array.of(7, 0, 3, 0x80, 0x01, 0x22, 0, 250, 0x10, 0x27, ...new Uint8Array(32).fill(9));
+  const acc = Uint8Array.of(7, 0, 3, 0x80, 0x01, 0x22, 0, 250, 0x10, 0x27, 5, ...new Uint8Array(32).fill(9));
   tun.push(makeFrame(T.HIST_ACC, sid, 2, acc));
   const g = tun.frames.get(7);
   assert.equal(g.acc.length, 1);
-  assert.deepEqual(g.acc[0], {batch:3, shots:384, peakBin:34, peakVal:250, engy:10000, bins:new Array(32).fill(9)});
+  assert.deepEqual(g.acc[0], {batch:3, shots:384, peakBin:34, peakVal:250, engy:10000, res:5, bins:new Array(32).fill(9)});
   assert.equal(tun.frames.size, 1);
 
   /* 完整 161 B：id(2) 帧号(2) 批号(1) 数据(161) */
   const raw = Uint8Array.from({length: 161}, (_, i) => (i * 7) & 0xff);
-  const seg = makeFrame(T.HIST_SEG, sid, 3, Uint8Array.of(0x56, 0x34, 7, 0, 3, ...raw));
+  const seg = makeFrame(T.HIST_SEG, sid, 3, Uint8Array.of(0x56, 0x34, 7, 0, 3, 5, ...raw));
   for (let i = 0; i < seg.length; i += 13) tun.push(seg.slice(i, i + 13));
   assert.deepEqual(tun.frames.get(7).hist, raw);
   assert.equal(tun.frames.get(7).histBatch, 3);

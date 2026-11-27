@@ -157,25 +157,26 @@ export function createTunnel() {
       }
       case T.HIST_ACC: {
         /* 每累加一批一条：帧号(2) 批号(1) 发数(2) 峰位(2) 峰值(1) 能量(2) + 32 点缩略 */
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 42) break;
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 43) break;
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
         g.acc = g.acc || [];
         g.acc.push({
           batch: p[2], shots: p[3] | (p[4] << 8), peakBin: p[5] | (p[6] << 8),
-          peakVal: p[7], engy: p[8] | (p[9] << 8), bins: Array.from(p.slice(10)),
+          peakVal: p[7], engy: p[8] | (p[9] << 8), res: p[10], bins: Array.from(p.slice(11)),
         });
         g.histStage = 0;
         updates.data++;
         break;
       }
       case T.HIST_SEG: {
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 5 + RAW161_BYTES) break;
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 6 + RAW161_BYTES) break;
         const g = frameOf(p[2] | (p[3] << 8));
-        g.hist = p.slice(5);
+        g.hist = p.slice(6);
         g.histLen = RAW161_BYTES;
         g.histKind = "raw";
         g.histBatch = p[4];
+        g.histRes = p[5];
         g.histStage = 0;
         updates.data++;
         break;
