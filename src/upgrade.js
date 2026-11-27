@@ -198,6 +198,10 @@
   /* ---------- 扫描 ---------- */
   let scanning = false;                 /* 连点两下会跑两轮交叉写 boards，必须挡住 */
   async function scan() {
+    /* 调试直通会话期间停掉扫板卡：0x24/0x20/0x22 会把这唯一的 BLE 通道占满，
+     * 调试帧排不上队，界面就会一直停在"正在发送"。 */
+    if (window.__J51NG_TUNNEL) { setTail("调试直通中，已暂停扫板卡"); return; }
+
     if (scanning) return;
     scanning = true;
     const btn = $("up2Scan");

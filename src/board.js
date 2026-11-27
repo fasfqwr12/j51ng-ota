@@ -223,6 +223,8 @@ import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=8";
 
   /* 调试直通：主控推上来的 AA554447 帧，只归并、不解释直方图布局 */
   const tunnel = createTunnel();
+  /* 会话活动期间置位：让 OTA 的扫板卡循环让路（这条 BLE 通道只有一个） */
+  setInterval(() => { window.__J51NG_TUNNEL = !!tunnel.state.active; }, 500);
 
   async function sendDebugFrame(cmd, payload) {
     const api = window.__J51NG, frame = buildFrame(cmd, payload);
