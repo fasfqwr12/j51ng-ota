@@ -181,3 +181,14 @@ test("panel does not rebuild unchanged or hidden measurement view", async () => 
     visible = true; render(); assert.equal(writes, 2);
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInterval; }
 });
+
+test("HIST_DS keeps all 128 points for the plot", () => {
+  const tun = createTunnel();
+  const pts = new Uint8Array(128); pts[40] = 200; pts[41] = 255;
+  const payload = Uint8Array.of(7, 0, 0, 3, ...pts);   /* 帧号(2) 阶段 批号 + 128 点 */
+  tun.push(makeFrame(T.HIST_DS, 0x1234, 0, payload));
+  const g = tun.state.frames.get(7);
+  assert.equal(g.hist.length, 128);
+  assert.equal(g.histKind, "ds");
+  assert.equal(Math.max(...g.hist), 255);
+});

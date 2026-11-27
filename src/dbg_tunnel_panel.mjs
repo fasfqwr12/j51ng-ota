@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, classify, MF } from "./dbg_tunnel.mjs";
+import { DBG_TUN_APP, openCommand, closeCommand, histCommand, classify, MF } from "./dbg_tunnel.mjs";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -18,7 +18,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
   const $ = (id) => document.getElementById(id);
-  const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear");
+  const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear"), histBtn = $("bdTunHist");
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
   let session = 0;
   let busy = false, deadline = 0, feedback = "";
@@ -58,6 +58,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
 
   openBtn?.addEventListener("click", () => command(true));
   closeBtn?.addEventListener("click", () => command(false));
+  histBtn?.addEventListener("click", () => {
+    if (!tunnel.state.active) { feedback = "先进入调试再抓直方图"; render(); return; }
+    sendFrame(DBG_TUN_APP, histCommand(session, 0, 0, 0))
+      .then(() => { feedback = "已请求直方图，等这一发收尾"; render(); })
+      .catch((e) => { feedback = `抓图失败：${e.message}`; render(); });
+  });
+
   clearBtn?.addEventListener("click", () => {
     tunnel.log.length = 0;
     tunnel.frames.clear();
@@ -123,14 +130,14 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       if (!h || !h.length) {
         plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发未提供可显示的直方图。` : ""}</p>`;
       } else {
-        const points = previewMaxBuckets(h);
+        const points = (last.histKind === "ds" ? Array.from(h, (v, i) => ({from: i * 48, to: i * 48 + 47, peak: v})) : previewMaxBuckets(h));
         const w = 100 / points.length;
         const bars = points.map(({ from, to, peak: v }, i) => {
           const hh = Math.max(1, Math.round((v / 255) * 90));
-          return `<rect x="${(i * w).toFixed(2)}%" y="${100 - hh}" width="${Math.max(w * 0.8, 0.3).toFixed(2)}%" height="${hh}" fill="#3b65c8"><title>字节 ${from}–${to - 1}：${v}</title></rect>`;
+          return `<rect x="${(i * w).toFixed(2)}%" y="${100 - hh}" width="${Math.max(w * 0.8, 0.3).toFixed(2)}%" height="${hh}" fill="#3b65c8"><title>${last.histKind === "ds" ? `bin ${from}–${to}` : `字节 ${from}–${to - 1}`}：${v}</title></rect>`;
         }).join("");
         plotEl.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:120px">${bars}</svg>`
-          + `<p class="meta">第 ${last.frameNo} 发 · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · 局部原始 ${last.histLen} B → ${points.length} 组取最大值（不是直方图 bin）</p>`;
+          + `<p class="meta">第 ${last.frameNo} 发 · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · ${last.histKind === "ds" ? `${points.length} 点抽点直方图（每点=48 bin 的峰值）` : `局部原始 ${last.histLen} B → ${points.length} 组取最大值`}</p>`;
       }
     }
   }

@@ -15,7 +15,7 @@ export const DBG_TUN_APP = 0x2c;
  * 线上一字节仍是 (版本<<4)|类型：OPEN → 0x11、MEAS → 0x16。 */
 export const T = {
   OPEN: 0x1, READY: 0x2, CLOSE: 0x3, ACK: 0x4, ALIVE: 0x5,
-  MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa,
+  MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa, HIST_DS: 0xb,
 };
 
 export const MF = {
@@ -133,6 +133,16 @@ export function createTunnel() {
         }
         break;
       }
+      case T.HIST_DS: {
+        const no = p[0] | (p[1] << 8);
+        const g = frameOf(no);
+        g.hist = p.slice(4);
+        g.histLen = p.length - 4;
+        g.histStage = p[2]; g.histBatch = p[3];
+        g.histKind = "ds";
+        updates.data++;
+        break;
+      }
       case T.HIST_SEG: {
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
@@ -140,6 +150,7 @@ export function createTunnel() {
         g.hist = p.slice(4);
         g.histLen = p.length - 4;
         g.histStage = p[2]; g.histBatch = p[3];
+        g.histKind = "raw";
         break;
       }
       case T.CLOSE:
