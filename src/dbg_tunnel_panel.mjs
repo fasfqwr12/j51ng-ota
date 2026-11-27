@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=15";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=16";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -281,7 +281,9 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (hoverIdx < 0) {
       const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
       hoverBox.textContent = `帧 #${view.frameNo} · 第 ${view.batch} 批 · 阶段 ${view.phase} · RES${view.res}`
-        + ` · 峰 bin${view.peakBin}(${view.peakM.toFixed(2)} m)=${view.peakVal} · 芯片判距 ${dist} · 发数 ${view.shots} · 只画 ≤${MAX_M} m`;
+        + ` · 峰 bin${view.peakBin}(${view.peakM.toFixed(2)} m)=${view.peakVal} · 芯片判距 ${dist}`
+        + (view.ds ? " · 全图抽点（无 engy/snr）" : ` · 发数 ${view.shots} · 能量 ${view.engy} · SNR ${view.snr}`)
+        + ` · 只画 ≤${MAX_M} m`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
@@ -324,6 +326,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       ctx.strokeStyle = "rgba(60,80,100,.45)"; ctx.beginPath();
       ctx.moveTo(hx, pad.t); ctx.lineTo(hx, H - pad.b); ctx.stroke();
     }
+    /* 轴标题：横轴距离(m)，纵轴该距离格的计数 */
+    ctx.fillStyle = "#6b7f94"; ctx.font = "11px sans-serif"; ctx.textAlign = "right";
+    ctx.fillText("距离 (m)", W - 6, H - 3);
+    ctx.textAlign = "left"; ctx.fillText("计数", 4, 11); ctx.textAlign = "left";
     lastDraw = { view, pts, bw, pad, width: W, hoverIdx };
   }
 
@@ -378,6 +384,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           + ` <span style="color:#3b65c8">峰${v.peakVal}</span>`
           + ` <span style="color:#999">${v.shots}发</span>`
           + ` <span style="color:${v.sum >= 100 ? "#2e7d32" : "#c0392b"}">Σ${v.sum}</span>`
+          + (v.ds ? "" : ` <span style="color:#8e6bbf">E${v.engy}</span> <span style="color:#c26a00">S${v.snr}</span>`)
           + (v.ds ? ` <span style="color:#1565c0">全图${v.points.length}点</span>` : "") + `</div>`);
       }
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
