@@ -81,6 +81,19 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     return bins.map((v) => BLOCKS[Math.min(7, Math.round((v / top) * 7))]).join("");
   };
 
+  /* 左：帧列表；右：大图 + 详情（照搬旧上位机的布局） */
+  if (tableEl && plotEl && !document.getElementById("bdTunPanels")) {
+    const wrap = document.createElement("div");
+    wrap.id = "bdTunPanels";
+    wrap.style.cssText = "display:flex;gap:12px;align-items:flex-start;margin-top:8px";
+    tableEl.parentNode.insertBefore(wrap, tableEl);
+    wrap.appendChild(tableEl);
+    wrap.appendChild(plotEl);
+    tableEl.style.cssText = "flex:0 0 250px;max-height:440px;overflow:auto";
+    plotEl.style.cssText = "flex:1 1 auto;min-width:0";
+  }
+  let picked = 0;
+
   const seen = { status: -1, log: -1, data: -1 };
   const changed = (key) => {
     const now = tunnel.updates[key];
@@ -118,21 +131,19 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const last = frames[0];
     if (tableEl) {
       const rows = [];
-      for (const f of frames.slice(0, 12)) {
-        for (const r of f.records) {
-          const kind = classify(r);
-          rows.push(`<tr class="${r.flags & MF.HIT ? "ok" : r.flags & MF.HAS_PEAK ? "warn" : "bad"}">`
-            + `<td>${r.frameNo}</td><td>${stageName(r.stage)}</td><td>${r.batch}</td><td>${r.shots}</td>`
-            + `<td>${cm(r.distCm)}</td><td>${r.engy}</td><td>${r.snr}</td><td class="spark">${spark(r.bins)}</td><td>${kind}</td></tr>`);
-        }
+      for (const f of frames.slice(0, 40)) {
+        const best = f.records.filter((r) => r.flags & MF.HAS_PEAK).pop();
+        const any = best || f.records[0];
+        const ok = !!(best || f.hist);
+        rows.push(`<div class="tunRow${f.frameNo === picked ? " sel" : ""}" data-no="${f.frameNo}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${f.frameNo === picked ? "background:#eef3ff;font-weight:600" : ""}">`
+          + `<b>#${f.frameNo}</b> ${any ? cm(any.distCm) : "—"} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
+          + `${f.hist ? ' <span style="color:#3b65c8">图</span>' : ""}</div>`);
       }
-      tableEl.innerHTML = rows.length
-        ? `<table><thead><tr><th>发</th><th>段</th><th>批</th><th>发数</th><th>距离</th><th>能量</th><th>SNR</th><th>轮廓</th><th>判定</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
-        : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
+      tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
 
     if (plotEl) {
-      const hf = frames.find((f) => f.hist && f.hist.length) || last;
+      const hf = frames.find((f) => f.frameNo === picked) || frames.find((f) => f.hist && f.hist.length) || last;
       const h = hf?.hist;
       if (!h || !h.length) {
         plotEl.innerHTML = `<p class="hint">${last ? `还没有直方图：点「抓一次直方图」，再按一次 SHOT。` : ""}</p>`;
@@ -163,13 +174,28 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           + `<line x1="0" y1="96%" x2="100%" y2="96%" stroke="#999" stroke-width="0.5"/>`
           + (m30 > 0 && m30 < 100 ? `<line x1="${m30.toFixed(2)}%" y1="6%" x2="${m30.toFixed(2)}%" y2="96%" stroke="#e67e22" stroke-width="0.6" stroke-dasharray="2 2"/>` : "")
           + `</svg>`
+          + `<div class="meta">峰 bin ${hf.peakBin ?? "—"} · 距离 ${cm(hf.distCm)} · 窗口 ${winCm > 0 ? (winCm / 100).toFixed(1) + " m" : "未标定"}</div>`
           + `<div class="histAxis"><span>0 m</span><span>${winCm > 0 ? `${(winCm / 100).toFixed(1)} m（窗口）` : "窗口右端"}</span></div>`
           + (m30 > 0 && m30 < 100 ? `<div class="hint">橙线 = 30 m</div>` : "");
       }
     }
   }
 
-  setInterval(render, 400);
+  if (tableEl && typeof tableEl.addEventListener === "function") tableEl.addEventListener("click", (e) => {
+    const row = e.target.closest?.(".tunRow");
+    if (!row) return;
+    picked = Number(row.dataset.no) || 0;
+    seen.data = -1;
+    render();
+  });
+  /* 抓到新图时自动选中那一发 */
+  let lastHistNo = 0;
+  setInterval(() => {
+    const frames = [...tunnel.state.frames.values()];
+    const f = frames.reverse().find((x) => x.hist && x.hist.length);
+    if (f && f.frameNo !== lastHistNo) { lastHistNo = f.frameNo; picked = f.frameNo; seen.data = -1; }
+    render();
+  }, 400);
   render();
   return { render };
 }
