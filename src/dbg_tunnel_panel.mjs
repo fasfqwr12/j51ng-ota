@@ -171,7 +171,9 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (!accCv) {
       accCv = document.createElement("canvas");
       accCv.style.cssText = "width:100%;height:150px;display:block;margin-bottom:8px;background:#fff;border:1px solid #e8eef5;border-radius:6px";
-      plotEl.insertBefore(accCv, plotEl.firstChild);
+      if (typeof plotEl.insertBefore === "function") plotEl.insertBefore(accCv, plotEl.firstChild);
+      else if (typeof plotEl.appendChild === "function") plotEl.appendChild(accCv);
+      else return;
       accCtx = accCv.getContext && accCv.getContext("2d");
     }
     if (!accCtx) return;
