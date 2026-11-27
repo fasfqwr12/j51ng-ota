@@ -88,9 +88,9 @@ export function createTunnel() {
     badFrames: 0, lastAlive: null, caps: 0, capture: null, frames,
   };
 
-  /* 容量：有图的最多留 50 发（按帧号先进先出淘汰），没图的只留最近 30 发。
-   * 这样连续抓一段时，带图/带缩略的帧不会被无峰帧挤掉。 */
-  const KEEP_IMG = 50, KEEP_PLAIN = 30;
+  /* 容量：有图的留 50 发；不带图的只在最末尾留 3 发，给在途的图一个落脚机会，
+   * 再往后就丢——左栏只剩真正有图的帧。 */
+  const KEEP_IMG = 50, KEEP_PLAIN = 3;   /* 不带图的只留最近 3 发（等在途的图落地），其余直接丢 */
   const hasData = (f) => !!(f.hist || (f.acc && f.acc.length));
   function trim() {
     const img = [...frames.values()].filter(hasData);

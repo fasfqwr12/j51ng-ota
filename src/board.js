@@ -1,6 +1,6 @@
 import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=12";
 import { bindEchoPanel } from "./echo_panel.mjs?v=12";
-import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=7";
+import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=8";
 import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=14";
 
 /* ============================================================
