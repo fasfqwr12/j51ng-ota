@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=9";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=14";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -25,6 +25,11 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
   let session = 0;
   let busy = false, deadline = 0, feedback = "";
+  /* 记住"要进调试"：刷新页面后自动重连，主控还占着旧会话时按 1.2 s 重试，直到 READY。 */
+  const ARMED_KEY = "dbgTunArmed";
+  let armed = false;
+  try { armed = localStorage.getItem(ARMED_KEY) === "1"; } catch (_) { armed = false; }
+  const setArmed = (v) => { armed = v; try { v ? localStorage.setItem(ARMED_KEY, "1") : localStorage.removeItem(ARMED_KEY); } catch (_) {} };
   let requestId = 0, capture = null;
 
   function updateButtons() {
@@ -41,6 +46,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       if (tunnel.state.active && tunnel.state.session === session) return;
       tunnel.reset();
       session = (Math.random() * 0xffff) | 1;
+      setArmed(true);
     } else if (!tunnel.state.active || tunnel.state.session !== session) return;
     busy = true;
     capture = null;
@@ -64,7 +70,17 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   }
 
   openBtn?.addEventListener("click", () => command(true));
-  closeBtn?.addEventListener("click", () => command(false));
+  closeBtn?.addEventListener("click", () => { setArmed(false); command(false); });
+  /* 页面刷新/切回来时：设备还在调试就直接接管会话；还没进就自动重连。 */
+  let retries = 0;
+  setInterval(() => {
+    if (busy || deadline) return;
+    const st = tunnel.state;
+    if (st.active) { session = st.session; retries = 0; return; }
+    if (!armed || retries >= 15) return;
+    retries++;
+    command(true);
+  }, 1200);
   histBtn?.addEventListener("click", async () => {
     if (busy || deadline || !tunnel.state.active || tunnel.state.session !== session) return;
     const stopping = !!capture;

@@ -130,6 +130,8 @@ export function createTunnel() {
         state.pending = (p[0] | (p[1] << 8));
         state.drops = (p[2] | (p[3] << 8));
         state.lastAlive = Date.now();
+        /* 页面刷新后主控可能还在调试会话里：谁在发帧就认谁的会话，界面自动复活。 */
+        if (!state.active || !state.session) { state.active = true; state.session = session; }
         break;
       case T.MEAS:
         if (p.length >= MEAS_BYTES) {
