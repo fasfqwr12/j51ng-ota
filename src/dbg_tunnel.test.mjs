@@ -216,3 +216,23 @@ test("旧版 132 B 抽点包也保留全部 128 点", () => {
   tun.push(makeFrame(T.HIST_DS, 0x1234, 0, Uint8Array.of(7, 0, 0, 1, ...pts)));
   assert.deepEqual(tun.frames.get(7).hist, pts);
 });
+
+test("面板在还没有任何一帧时也能渲染，不会因空帧抛异常", async () => {
+  const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
+  const mk = () => ({ style:{}, textContent:"", disabled:false, appendChild(){}, addEventListener(){},
+    getContext:()=>null, getBoundingClientRect:()=>({left:0,width:800}), closest:()=>null,
+    getClientRects:()=>[1], contains:()=>true });
+  const status = mk();
+  const oldDoc = globalThis.document, oldI = globalThis.setInterval;
+  globalThis.document = { hidden:false, createElement:mk,
+    getElementById: (id) => (id === "bdTunnel" ? mk() : id === "bdTunStatus" ? status : mk()) };
+  globalThis.setInterval = () => 0;
+  try {
+    const tun = createTunnel();
+    const { render } = bindTunnelPanel(tun, async () => {});
+    render(); render();                       /* 空表：这是原来抛 null.width 的场景 */
+    tun.push(makeFrame(T.READY, 0x1234, 0, Uint8Array.of(1, 224, 128, 8, RAW161_CAP, 0)));
+    render();                                 /* 有会话、无图 */
+    assert.equal(typeof status.textContent, "string");
+  } finally { globalThis.document = oldDoc; globalThis.setInterval = oldI; }
+});

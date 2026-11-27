@@ -146,7 +146,11 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const W = plotEl.clientWidth || 640, H = 340;
     if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
     if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
-    if (hoverIdx < 0 && lastDraw?.frame === frame && lastDraw.width === W && lastDraw.hoverIdx < 0) return;
+    /* frame 可能是 undefined（还没收到任何一条），这里必须整体判空：
+     * 否则 undefined === undefined 成立，接着读 lastDraw.width 就抛异常，
+     * render() 被中断，界面就永远停在上一句"正在发送 OPEN…"。 */
+    if (hoverIdx < 0 && lastDraw && frame && lastDraw.frame === frame &&
+        lastDraw.width === W && lastDraw.hoverIdx < 0) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const pad = { l: 42, r: 10, t: 18, b: 28 };
