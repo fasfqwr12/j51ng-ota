@@ -74,6 +74,12 @@ export function bindTunnelPanel(tunnel, sendFrame) {
 
   const stageName = (s) => (s === 0 ? "S0" : s === 1 ? "S1" : "S2");
   const cm = (v) => (v ? (v / 100).toFixed(2) + " m" : "—");
+  const BLOCKS = "▁▂▃▄▅▆▇█";
+  const spark = (bins) => {
+    if (!bins || !bins.length) return "";
+    const top = Math.max(1, ...bins);
+    return bins.map((v) => BLOCKS[Math.min(7, Math.round((v / top) * 7))]).join("");
+  };
 
   const seen = { status: -1, log: -1, data: -1 };
   const changed = (key) => {
@@ -117,27 +123,39 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           const kind = classify(r);
           rows.push(`<tr class="${r.flags & MF.HIT ? "ok" : r.flags & MF.HAS_PEAK ? "warn" : "bad"}">`
             + `<td>${r.frameNo}</td><td>${stageName(r.stage)}</td><td>${r.batch}</td><td>${r.shots}</td>`
-            + `<td>${cm(r.distCm)}</td><td>${r.engy}</td><td>${r.snr}</td><td>${kind}</td></tr>`);
+            + `<td>${cm(r.distCm)}</td><td>${r.engy}</td><td>${r.snr}</td><td class="spark">${spark(r.bins)}</td><td>${kind}</td></tr>`);
         }
       }
       tableEl.innerHTML = rows.length
-        ? `<table><thead><tr><th>发</th><th>段</th><th>批</th><th>发数</th><th>距离</th><th>能量</th><th>SNR</th><th>判定</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
+        ? `<table><thead><tr><th>发</th><th>段</th><th>批</th><th>发数</th><th>距离</th><th>能量</th><th>SNR</th><th>轮廓</th><th>判定</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
         : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
 
     if (plotEl) {
       const h = last?.hist;
       if (!h || !h.length) {
-        plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发未提供可显示的直方图。` : ""}</p>`;
+        plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发还没有直方图，点「抓一次直方图」再按一次 SHOT。` : ""}</p>`;
       } else {
-        const points = (last.histKind === "ds" ? Array.from(h, (v, i) => ({from: i * 48, to: i * 48 + 47, peak: v})) : previewMaxBuckets(h));
-        const w = 100 / points.length;
-        const bars = points.map(({ from, to, peak: v }, i) => {
-          const hh = Math.max(1, Math.round((v / 255) * 90));
-          return `<rect x="${(i * w).toFixed(2)}%" y="${100 - hh}" width="${Math.max(w * 0.8, 0.3).toFixed(2)}%" height="${hh}" fill="#3b65c8"><title>${last.histKind === "ds" ? `bin ${from}–${to}` : `字节 ${from}–${to - 1}`}：${v}</title></rect>`;
+        const ds = last.histKind === "ds";
+        const pts = ds ? Array.from(h, (v, i) => ({ from: i * 48, to: i * 48 + 47, peak: v }))
+                       : previewMaxBuckets(h);
+        const top = Math.max(1, ...pts.map((p) => p.peak));
+        let hi = 0;
+        pts.forEach((p, i) => { if (p.peak > pts[hi].peak) hi = i; });
+        const bw = 100 / pts.length;
+        const bars = pts.map((p, i) => {
+          const hh = Math.max(1, (p.peak / top) * 88);
+          return `<rect x="${(i * bw).toFixed(3)}%" y="${(96 - hh).toFixed(2)}%" width="${Math.max(bw * 0.86, 0.2).toFixed(3)}%" height="${hh.toFixed(2)}%"`
+            + ` fill="${i === hi ? "#d9534f" : "#3b65c8"}"><title>${ds ? `bin ${p.from}–${p.to}` : `字节 ${p.from}–${p.to - 1}`}：${p.peak}</title></rect>`;
         }).join("");
-        plotEl.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:120px">${bars}</svg>`
-          + `<p class="meta">第 ${last.frameNo} 发 · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · ${last.histKind === "ds" ? `${points.length} 点抽点直方图（每点=48 bin 的峰值）` : `局部原始 ${last.histLen} B → ${points.length} 组取最大值`}</p>`;
+        const grid = [0, 25, 50, 75, 100].map((v) =>
+          `<line x1="0" y1="${96 - v * 0.88}%" x2="100%" y2="${96 - v * 0.88}%" stroke="#e6e6e6" stroke-width="0.4"/>`).join("");
+        plotEl.innerHTML =
+          `<div class="histHead"><b>第 ${last.frameNo} 发</b> · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · `
+          + (ds ? `抽点直方图 ${pts.length} 点（每点=48 bin 峰值）` : `局部原始 ${last.histLen} B`)
+          + ` · 峰值 ${top}${ds ? ` @ bin ${pts[hi].from}–${pts[hi].to}` : ""}</div>`
+          + `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:220px;background:#fff">${grid}${bars}`
+          + `<line x1="0" y1="96%" x2="100%" y2="96%" stroke="#999" stroke-width="0.5"/></svg>`;
       }
     }
   }
