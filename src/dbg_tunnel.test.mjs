@@ -136,7 +136,7 @@ test("HIST_DS 140：带上分辨率/tdc/每点 bin 数", () => {
   assert.equal(g.hist.length, 128);
 });
 
-test("导出：一批一行，含米轴与 161 B", async () => {
+test("导出：一帧一列，含 ENG/SNR 和封顶标记", async () => {
   const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
   const els = {}; const mk = (id) => (els[id] = els[id] || { style: {}, textContent: "", disabled: false,
     appendChild() {}, addEventListener(_, fn) { this.click = fn; }, getContext: () => null,
@@ -153,16 +153,28 @@ test("导出：一批一行，含米轴与 161 B", async () => {
     bindTunnelPanel(tun, async () => {});
     tun.push(makeFrame(T.READY, 1, 0, Uint8Array.of(1, 224, 128, 8, CAP_HIST, 2)));
     const item = new Uint8Array(189); const dv = new DataView(item.buffer);
-    dv.setUint16(2, 9, true); dv.setUint8(4, 2); dv.setUint8(6, 0);
+    dv.setUint16(2, 9, true); dv.setUint8(4, 1); dv.setUint8(6, 0);
     dv.setFloat32(9, 4.16378, true); dv.setUint16(13, 128, true); dv.setUint16(18, 810, true);
+    dv.setUint16(24, 372, true);
     const h0 = 28; item[h0 + 1] = 0x07; item[h0 + 2] = 0xD0; item[h0 + 29] = 200;
     tun.push(makeFrame(T.HIST_ACC, 1, 1, item));
     els.bdTunExport.click();
+    assert.equal(csv, "", "仅局部图不导出");
+    for (const frame of [9, 10]) {
+      for (let seg = 0; seg < 6; seg++) {
+        const p = new Uint8Array(144);
+        p.set([frame, 0, 1, seg, 0, 0, 0, 0, 0, 0xa0, 1, 0]);
+        if (frame === 9 && seg === 0) p[16] = 255;
+        tun.push(makeFrame(T.HIST_DS, 1, seg + 2, p));
+      }
+    }
+    els.bdTunExport.click();
     const lines = csv.trim().split("\n");
-    assert.equal(lines.length, 2, "表头 + 一行批次");
-    assert.ok(lines[0].includes("peak_m") && lines[0].includes("hist_hex"));
-    assert.ok(lines[1].startsWith("9,2,"));
-    assert.ok(lines[1].split(",").at(-1).length === 322, "161 B 十六进制");
+    assert.equal(lines[0], "bin,distance_m,frame_9,frame_10");
+    assert.ok(lines.includes("engy,,0,"));
+    assert.ok(lines.includes("snr,,372,"));
+    assert.ok(lines.includes("0,0.0000,CLIPPED,0"));
+    assert.equal(lines.at(-1), "721,29.9936,0,0");
   } finally {
     globalThis.document = oldDoc; globalThis.setInterval = oldInt;
     globalThis.URL = oldURL; globalThis.Blob = oldBlob;

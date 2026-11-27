@@ -114,28 +114,36 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     render();
   });
 
-  /* 合并导出：一批一行，参数和图放同一行，Excel 里筛 frame 就能对上左栏 */
-  const exportBtn = $("bdTunExport");
-  exportBtn?.addEventListener("click", () => {
-    const views = collectViews();
-    if (!views.length) { feedback = "还没有数据可导出"; render(); return; }
-    const hex = (arr) => Array.from(arr, (v) => (v & 0xff).toString(16).padStart(2, "0")).join("");
-    const rows = [[
-      "frame", "batch", "phase", "resolution", "start_delay", "tdc_cm_per_code", "shots", "added_shots",
-      "valid", "dist_m", "engy", "snr", "vld_mv", "sum", "peak_bin", "peak_val", "peak_m", "points", "hist_hex",
-    ].join(",")];
-    for (const v of views) {
-      rows.push([
-        v.frameNo, v.batch, v.phase, v.res, v.startDelay, v.tdcCm, v.shots, v.addedShots,
-        v.valid, v.distCm ? (v.distCm / 100).toFixed(2) : "", v.engy, v.snr, v.vldMv,
-        v.sum, v.peakBin, v.peakVal, v.peakM.toFixed(2), v.points.length, hex(v.raw || []),
-      ].join(","));
+  /* 一列一个完整全图；元数据按同帧绑定，压缩封顶值不冒充计数。 */
+  $("bdTunExport")?.addEventListener("click", () => {
+    const views = fullViews();
+    if (!views.length) { feedback = "没有已收齐的全图可导出"; render(); return; }
+    const rows = [["bin", "distance_m", ...views.map((v) => `frame_${v.frameNo}`)]];
+    const meta = (name, get) => rows.push([name, "", ...views.map(get)]);
+    meta("dist_m", (v) => v.distCm ? (v.distCm / 100).toFixed(2) : "");
+    meta("valid_num", (v) => v.batchMeta?.valid ?? "");
+    meta("engy", (v) => v.batchMeta?.engy ?? "");
+    meta("snr", (v) => v.batchMeta?.snr ?? "");
+    meta("shots", (v) => v.batchMeta?.shots ?? "");
+    meta("vld_mv", (v) => v.batchMeta?.vldMv ?? "");
+    meta("tdc_cm_per_bin", (v) => v.tdcCm);
+    meta("clipped_bins", (v) => v.clipped);
+    const axis = views.every((v) => v.tdcCm === views[0].tdcCm) ? views[0] : null;
+    for (let bin = 0; bin < 768; bin++) {
+      const m = axis?.points[bin].m;
+      const values = views.map((v) => {
+        const point = v.points[bin];
+        return point.m > MAX_M ? "" : point.clipped ? "CLIPPED" : point.val;
+      });
+      if (values.some((v) => v !== "")) rows.push([bin, m?.toFixed(4) ?? "", ...values]);
     }
-    const a2 = document.createElement("a");
-    a2.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
-    a2.download = `hist_batches_${views.length}.csv`;
-    a2.click();
-    feedback = `已导出 ${views.length} 批（含每批 161 B 原图）`;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" }));
+    link.download = `hist_waveforms_${views.length}.csv`;
+    link.click();
+    const url = link.href;
+    setTimeout(() => URL.revokeObjectURL?.(url), 1000);
+    feedback = `已导出 ${views.length} 列波形（CLIPPED 表示封顶）`;
     render();
   });
 
@@ -188,13 +196,16 @@ export function bindTunnelPanel(tunnel, sendFrame) {
             const bin = s * 128 + i;
             /* 固件做过开方压缩（×1.583），这里平方还原成计数 */
             const val = Math.round(Math.pow(seg[i] * 0.6318, 2));
-            points.push({ bin, val, m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 });
+            points.push({ bin, val, clipped: seg[i] === 255, m: bin * tdc / 100 });
           }
         }
         const raw = new Uint8Array(768);
         for (let s = 0; s < 6; s++) raw.set(f.histSegs[s], s * 128);
         const peak = points.filter((q) => q.m <= MAX_M).reduce((a, b) => (b.val > a.val ? b : a), points[0]);
-        out.push({ frameNo: f.frameNo, batch: 0, ds: true, full30: true, phase: 0, res,
+        const batchMeta = f.batches?.length === 1 && f.batches[0].batch === 1 &&
+          f.batches[0].res === res && f.batches[0].startDelay === sd ? f.batches[0] : null;
+        const clipped = points.filter((q) => q.m <= MAX_M && q.clipped).length;
+        out.push({ frameNo: f.frameNo, batch: 0, ds: true, full30: true, batchMeta, clipped, phase: 0, res,
           startDelay: sd, tdcCm: tdc, shots: 0, addedShots: 0, valid: f.histDist ? 1 : 0,
           distCm: f.histDist || 0, engy: 0, snr: 0, vldMv: 0, raw, points,
           peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
@@ -258,7 +269,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const d = lastDraw;
       const idx = Math.max(0, Math.min(d.pts.length - 1, Math.floor((x - d.pad.l) / d.bw)));
       drawFigure(d.view, idx);
-      hoverBox.textContent = `${d.pts[idx].from.toFixed(2)} m · bin ${d.pts[idx].bin} · 计数 ${d.pts[idx].peak}`;
+      hoverBox.textContent = `${d.pts[idx].from.toFixed(2)} m · bin ${d.pts[idx].bin} · ${d.pts[idx].clipped ? "计数封顶（真实值未知）" : `近似计数 ${d.pts[idx].peak}`}`;
     });
     cv.addEventListener("mouseleave", () => { if (lastDraw) drawFigure(lastDraw.view, -1); });
     return true;
@@ -281,10 +292,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       ctx.fillText("等待完整全图（6 段），不显示局部图", pad.l, H / 2);
       hoverBox.textContent = ""; lastDraw = null; return;
     }
-    const pts = pts0.map((q) => ({ from: q.m, peak: q.val, bin: q.bin }));
+    const pts = pts0.map((q) => ({ from: q.m, peak: q.val, bin: q.bin, clipped: q.clipped }));
     if (hoverIdx < 0) {
       const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
-      hoverBox.textContent = `帧 #${view.frameNo} · 0–30 m · ${pts.length} 格 · 计数为压缩近似值 · 芯片判距 ${dist}`;
+      hoverBox.textContent = `帧 #${view.frameNo} · 0–30 m · ${pts.length} 格 · 计数为压缩近似值 · 芯片判距 ${dist} · ENG ${view.batchMeta?.engy ?? "未收到"} · SNR ${view.batchMeta?.snr ?? "未收到"}${view.clipped ? ` · ${view.clipped} 格封顶，峰高不可用` : ""}`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
@@ -322,7 +333,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "rgba(217,83,79,.92)";
     const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)}m` : "-";
-    ctx.fillText(`${pts[hi].from.toFixed(2)} m · 芯片 ${dist}`, Math.min(px + 4, W - pad.r - 110), pad.t + 10);
+    ctx.fillText(`${pts[hi].from.toFixed(2)} m${pts[hi].clipped ? "（封顶）" : ""} · 芯片 ${dist}`, Math.min(px + 4, W - pad.r - 110), pad.t + 10);
     if (hoverIdx >= 0 && hoverIdx < pts.length) {
       const hx = X(hoverIdx) + bw / 2;
       ctx.strokeStyle = "rgba(60,80,100,.45)"; ctx.beginPath();
