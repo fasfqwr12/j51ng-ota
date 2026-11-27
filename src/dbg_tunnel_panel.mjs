@@ -75,27 +75,35 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     render();
   });
 
-  /* 导出当前这一发的原始图：CSV（含元信息+逐字节值）＋ 同目录可再转 JSON 的 hex 行 */
+  /* 合并导出：一发一行 + 每批一行 + 整图一行，同一个 CSV 里带上全部信息 */
   const exportBtn = $("bdTunExport");
   exportBtn?.addEventListener("click", () => {
-    const frames = [...tunnel.state.frames.values()];
-    const f = frames.find((x) => x.frameNo === picked && x.hist?.length) || frames.reverse().find((x) => x.hist?.length);
-    if (!f) { feedback = "还没有可导出的图：先抓一发"; render(); return; }
-    const hex = Array.from(f.hist, (v) => v.toString(16).padStart(2, "0")).join("");
-    let pi = 0;
-    Array.prototype.forEach.call(f.hist, (v, i) => { if (v > f.hist[pi]) pi = i; });
-    const rows = [
-      "# frame,res,stage,batch,bytes,peakIndex,peakValue",
-      `# ${f.frameNo},${f.histRes ?? ""},${f.histStage ?? ""},${f.histBatch ?? ""},${f.hist.length},${pi},${f.hist[pi]}`,
-      "# hex," + hex,
-      "index,value",
-    ];
-    Array.prototype.forEach.call(f.hist, (v, i) => rows.push(`${i},${v}`));
+    const all = [...tunnel.state.frames.values()].sort((x, y) => x.frameNo - y.frameNo);
+    if (!all.length) { feedback = "还没有数据可导出"; render(); return; }
+    const hex = (arr) => Array.from(arr, (v) => (v & 0xff).toString(16).padStart(2, "0")).join("");
+    const rows = [[
+      "kind", "frame", "stage", "batch", "shots", "dist_m", "engy", "snr", "flags",
+      "peak_bin", "peak_val", "res", "hist_len", "hist_hex", "acc32_hex",
+    ].join(",")];
+    for (const f of all) {
+      const best = f.records.filter((r) => r.flags & MF.HAS_PEAK).pop() || f.records[0];
+      rows.push([
+        "frame", f.frameNo, f.histStage ?? "", "", best?.shots ?? "", best ? (best.distCm / 100).toFixed(2) : "",
+        best?.engy ?? "", best?.snr ?? "", best?.flags ?? "", f.peakBin ?? "", "", f.histRes ?? "",
+        f.hist?.length ?? "", f.hist ? hex(f.hist) : "", "",
+      ].join(","));
+      for (const s of (f.acc || [])) {
+        rows.push([
+          "acc", f.frameNo, f.histStage ?? "", s.batch, s.shots, "", s.engy, "", "",
+          s.peakBin, s.peakVal, f.histRes ?? "", 32, "", hex(s.bins),
+        ].join(","));
+      }
+    }
     const a2 = document.createElement("a");
     a2.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
-    a2.download = `hist_f${f.frameNo}_raw${f.hist.length}.csv`;
+    a2.download = `hist_all_${all.length}frames.csv`;
     a2.click();
-    feedback = `已导出 #${f.frameNo}（${f.hist.length} B）到下载目录`;
+    feedback = `已导出 ${all.length} 发（含每批记录）到下载目录`;
     render();
   });
 
