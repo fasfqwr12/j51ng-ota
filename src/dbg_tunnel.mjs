@@ -11,6 +11,7 @@
 
 export const DBG_TUN_APP = 0x2c;
 export const RAW161_CAP = 0x02, RAW161_BYTES = 161;
+export const CAP_HIST = 0x04, HB_BYTES = 26, ACC_BYTES = 2 + 26 + RAW161_BYTES;   /* 一批一条 = 189 B */
 
 /* 类型只占 tv 的低 4 位——所以这里是 1..A，不是 0x11..0x1A。
  * 线上一字节仍是 (版本<<4)|类型：OPEN → 0x11、MEAS → 0x16。 */
@@ -91,7 +92,7 @@ export function createTunnel() {
   /* 容量：有图的留 50 发；不带图的只在最末尾留 3 发，给在途的图一个落脚机会，
    * 再往后就丢——左栏只剩真正有图的帧。 */
   const KEEP_IMG = 50, KEEP_PLAIN = 3;   /* 不带图的只留最近 3 发（等在途的图落地），其余直接丢 */
-  const hasData = (f) => !!(f.hist || (f.acc && f.acc.length));
+  const hasData = (f) => !!(f.hist || (f.batches && f.batches.length));
   function trim() {
     const img = [...frames.values()].filter(hasData);
     if (img.length > KEEP_IMG) for (const f of img.slice(0, img.length - KEEP_IMG)) frames.delete(f.frameNo);
@@ -161,28 +162,40 @@ export function createTunnel() {
         break;
       }
       case T.HIST_STATE: {
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 7) break;
+        /* 请求号(2) 码(1) 帧号(2) 本帧批数(1) 队里剩(1) 队列深(1) 停止位(1) */
+        if (!state.active || !(state.caps & CAP_HIST) || plen !== 9) break;
         const id = p[0] | (p[1] << 8);
-        if (id) state.capture = { id, code: p[2], batches: p[3], drops: p[4], bestBatch: p[5], res: p[6] };
+        if (id) state.capture = {
+          id, code: p[2], frame: p[3] | (p[4] << 8),
+          batches: p[5], queued: p[6], depth: p[7], stop: p[8],
+        };
+        updates.status++;
         break;
       }
       case T.HIST_ACC: {
-        /* 每累加一批一条：帧号(2) 批号(1) 发数(2) 峰位(2) 峰值(1) 能量(2) + 32 点缩略 */
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 43) break;
-        const no = p[0] | (p[1] << 8);
-        const g = frameOf(no);
-        g.acc = g.acc || [];
-        g.acc.push({
-          batch: p[2], shots: p[3] | (p[4] << 8), peakBin: p[5] | (p[6] << 8),
-          peakVal: p[7], engy: p[8] | (p[9] << 8), res: p[10], bins: Array.from(p.slice(11)),
+        /* 一批一条：请求号(2) + 参数(26) + 原始 161 B。不再抽缩略，每批都是整图。 */
+        if (!state.active || !(state.caps & CAP_HIST) || plen !== ACC_BYTES) break;
+        const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
+        const frameNo = view.getUint16(2, true);
+        const bins = p.slice(2 + HB_BYTES);
+        let peakIdx = 0, peakVal = 0;
+        for (let i = 0; i < bins.length; i++) if (bins[i] > peakVal) { peakVal = bins[i]; peakIdx = i; }
+        const g = frameOf(frameNo);
+        g.batches = g.batches || [];
+        g.batches.push({
+          batch: view.getUint8(4), phase: view.getUint8(5), res: view.getUint8(6),
+          startDelay: view.getUint16(7, true), tdcCm: view.getFloat32(9, true),
+          shots: view.getUint16(13, true), addedShots: view.getUint16(15, true),
+          valid: view.getUint8(17), distCm: view.getUint32(18, true),
+          engy: view.getUint16(22, true), snr: view.getUint16(24, true),
+          vldMv: view.getUint16(26, true), bins, peakIdx, peakVal,
         });
         trim();
-        g.histStage = 0;
         updates.data++;
         break;
       }
       case T.HIST_SEG: {
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 6 + RAW161_BYTES) break;
+        if (!state.active || !(state.caps & CAP_HIST) || plen !== 6 + RAW161_BYTES) break;
         const g = frameOf(p[2] | (p[3] << 8));
         g.hist = p.slice(6);
         g.histLen = RAW161_BYTES;
@@ -240,7 +253,9 @@ export function createTunnel() {
 /** 打开/关闭会话的命令帧（网页 → 副板） */
 export function openCommand(session = 0x1234) { return makeFrame(T.OPEN, session, 0); }
 export function closeCommand(session = 0x1234) { return makeFrame(T.CLOSE, session, 0); }
-export function rawCommand(session, requestId) { return makeFrame(T.HIST_REQ, session, requestId); }
+export function rawCommand(session, requestId, stop = false) {
+  return makeFrame(T.HIST_REQ, session, stop ? (requestId | 0x8000) : (requestId & 0x7fff));
+}
 export function histCommand(session, stage, batch, offset = 0) {
   return makeFrame(T.HIST_REQ, session, 0, new Uint8Array([stage, batch, offset & 0xff, (offset >> 8) & 0xff]));
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { T, MF, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP } from "./dbg_tunnel.mjs";
+import { T, MF, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP, CAP_HIST } from "./dbg_tunnel.mjs";
 
 /* 造一条 MEAS 记录载荷（22 B 小端，和固件 dbg_meas_rec_t 一致） */
 function measPayload({ frameNo = 1, stage = 0, batch = 1, shots = 128, dist = 0, engy = 0, snr = 0, flags = 0, stop = 2, bins = new Array(8).fill(0) }) {
@@ -79,28 +79,41 @@ test("未带帧号的文本只保留在会话日志里", () => {
   assert.equal(tun.state.frames.get(5).text.length, 0);
 });
 
-test("流式抓图：接单常驻、32 点批次摘要、完整 161 B 带帧号", () => {
+test("逐批抓图：接单、每批一条 189 B 整图、帧尾带批数", () => {
   const tun = createTunnel(), sid = 0x2345, id = 0x3456;
-  tun.push(makeFrame(T.READY, sid, 0, Uint8Array.of(1, 224, 128, 8, RAW161_CAP, 0)));
-  const cmd = rawCommand(sid, id);
-  assert.equal(cmd.length + 7, 19);
-  tun.push(makeFrame(T.HIST_STATE, sid, 1, Uint8Array.of(0x56, 0x34, 1, 0, 0, 0, 5)));
+  tun.push(makeFrame(T.READY, sid, 0, Uint8Array.of(1, 224, 128, 8, CAP_HIST, 2)));
+  assert.equal(rawCommand(sid, id).length + 7, 19);
+  assert.equal(rawCommand(sid, id, true)[8] & 0x80, 0x80, "停止用高位请求号（seq 小端，高字节在 8）");
+  tun.push(makeFrame(T.HIST_STATE, sid, 1, Uint8Array.of(0x56, 0x34, 1, 0, 0, 0, 0, 2, 0)));
   assert.equal(tun.state.capture.code, 1);
 
-  /* 每累加一批：42 B 摘要 */
-  const acc = Uint8Array.of(7, 0, 3, 0x80, 0x01, 0x22, 0, 250, 0x10, 0x27, 5, ...new Uint8Array(32).fill(9));
-  tun.push(makeFrame(T.HIST_ACC, sid, 2, acc));
+  /* 一批一条：请求号2 + 参数26 + 161 B */
+  const item = new Uint8Array(189);
+  const dv = new DataView(item.buffer);
+  dv.setUint16(0, 0x3456, true);
+  dv.setUint16(2, 7, true);        /* frame */
+  dv.setUint8(4, 3);               /* batch */
+  dv.setUint8(5, 2);               /* phase */
+  dv.setUint8(6, 5);               /* resolution */
+  dv.setUint16(7, 12, true);       /* startDelay */
+  dv.setFloat32(9, 4.16378, true); /* tdc cm/code */
+  dv.setUint16(13, 128, true);     /* shots */
+  dv.setUint16(15, 384, true);     /* added */
+  dv.setUint8(17, 1);              /* valid */
+  dv.setUint32(18, 810, true);     /* dist cm */
+  dv.setUint16(22, 10000, true);
+  dv.setUint16(24, 55, true);
+  dv.setUint16(26, 16000, true);
+  item[28 + 18] = 250;             /* 峰字节 */
+  tun.push(makeFrame(T.HIST_ACC, sid, 2, item));
   const g = tun.frames.get(7);
-  assert.equal(g.acc.length, 1);
-  assert.deepEqual(g.acc[0], {batch:3, shots:384, peakBin:34, peakVal:250, engy:10000, res:5, bins:new Array(32).fill(9)});
-  assert.equal(tun.frames.size, 1);
-
-  /* 完整 161 B：id(2) 帧号(2) 批号(1) 数据(161) */
-  const raw = Uint8Array.from({length: 161}, (_, i) => (i * 7) & 0xff);
-  const seg = makeFrame(T.HIST_SEG, sid, 3, Uint8Array.of(0x56, 0x34, 7, 0, 3, 5, ...raw));
-  for (let i = 0; i < seg.length; i += 13) tun.push(seg.slice(i, i + 13));
-  assert.deepEqual(tun.frames.get(7).hist, raw);
-  assert.equal(tun.frames.get(7).histBatch, 3);
+  assert.equal(g.batches.length, 1);
+  assert.equal(g.batches[0].batch, 3);
+  assert.equal(g.batches[0].distCm, 810);
+  assert.equal(g.batches[0].shots, 128);
+  assert.equal(g.batches[0].bins.length, 161);
+  assert.equal(g.batches[0].peakVal, 250);
+  assert.equal(g.batches[0].peakIdx, 18);
 });
 
 test("HIST_REQ 命令带阶段/批号/偏移", () => {
@@ -225,7 +238,7 @@ test("面板在还没有任何一帧时也能渲染，不会因空帧抛异常",
     const tun = createTunnel();
     const { render } = bindTunnelPanel(tun, async () => {});
     render(); render();                       /* 空表：这是原来抛 null.width 的场景 */
-    tun.push(makeFrame(T.READY, 0x1234, 0, Uint8Array.of(1, 224, 128, 8, RAW161_CAP, 0)));
+    tun.push(makeFrame(T.READY, 0x1234, 0, Uint8Array.of(1, 224, 128, 8, CAP_HIST, 0)));
     render();                                 /* 有会话、无图 */
     assert.equal(typeof status.textContent, "string");
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldI; }

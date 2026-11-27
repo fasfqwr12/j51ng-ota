@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, RAW161_CAP, MF } from "./dbg_tunnel.mjs?v=4";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=9";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -28,7 +28,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const active = tunnel.state.active && tunnel.state.session === session;
     if (openBtn) openBtn.disabled = busy || !!deadline || active;
     if (closeBtn) closeBtn.disabled = busy || !!deadline || !active;
-    if (histBtn) { histBtn.disabled = busy || !!deadline || !active || !(tunnel.state.caps & RAW161_CAP);
+    if (histBtn) { histBtn.disabled = busy || !!deadline || !active || !(tunnel.state.caps & CAP_HIST);
       histBtn.textContent = capture ? "停止抓图" : "开始抓图"; }
   }
 
@@ -65,45 +65,38 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   histBtn?.addEventListener("click", async () => {
     if (busy || deadline || !tunnel.state.active || tunnel.state.session !== session) return;
     const stopping = !!capture;
-    const id = stopping ? capture.id : (requestId = requestId % 0xffff + 1);
+    const id = stopping ? capture.id : (requestId = (requestId % 0x7ffd) + 1);
     feedback = stopping ? "正在关闭抓图…" : "抓图请求发送中…"; render();
     try {
-      await sendFrame(DBG_TUN_APP, rawCommand(session, id));
+      await sendFrame(DBG_TUN_APP, rawCommand(session, id, stopping));
       if (stopping) { capture = null; feedback = "已关闭抓图（接单常驻已取消）"; }
       else { capture = { id, until: Date.now() + 8000, ack: false }; feedback = "请求已发，等待主控接单…"; }
     } catch (e) { feedback = `抓图命令发送失败：${e.message}`; }
     render();
   });
 
-  /* 合并导出：一发一行 + 每批一行 + 整图一行，同一个 CSV 里带上全部信息 */
+  /* 合并导出：一批一行，参数和图放同一行，Excel 里筛 frame 就能对上左栏 */
   const exportBtn = $("bdTunExport");
   exportBtn?.addEventListener("click", () => {
-    const all = [...tunnel.state.frames.values()].sort((x, y) => x.frameNo - y.frameNo);
-    if (!all.length) { feedback = "还没有数据可导出"; render(); return; }
+    const views = collectViews();
+    if (!views.length) { feedback = "还没有数据可导出"; render(); return; }
     const hex = (arr) => Array.from(arr, (v) => (v & 0xff).toString(16).padStart(2, "0")).join("");
     const rows = [[
-      "kind", "frame", "stage", "batch", "shots", "dist_m", "engy", "snr", "flags",
-      "peak_bin", "peak_val", "res", "hist_len", "hist_hex", "acc32_hex",
+      "frame", "batch", "phase", "resolution", "start_delay", "tdc_cm_per_code", "shots", "added_shots",
+      "valid", "dist_m", "engy", "snr", "vld_mv", "peak_byte", "peak_val", "bytes", "hist_hex",
     ].join(",")];
-    for (const f of all) {
-      const best = f.records.filter((r) => r.flags & MF.HAS_PEAK).pop() || f.records[0];
+    for (const v of views) {
       rows.push([
-        "frame", f.frameNo, f.histStage ?? "", "", best?.shots ?? "", best ? (best.distCm / 100).toFixed(2) : "",
-        best?.engy ?? "", best?.snr ?? "", best?.flags ?? "", f.peakBin ?? "", "", f.histRes ?? "",
-        f.hist?.length ?? "", f.hist ? hex(f.hist) : "", "",
+        v.frameNo, v.batch, v.phase, v.res, v.startDelay, v.tdcCm, v.shots, v.addedShots,
+        v.valid, v.distCm ? (v.distCm / 100).toFixed(2) : "", v.engy, v.snr, v.vldMv,
+        v.peakIdx, v.peakVal, v.bins.length, hex(v.bins),
       ].join(","));
-      for (const s of (f.acc || [])) {
-        rows.push([
-          "acc", f.frameNo, f.histStage ?? "", s.batch, s.shots, "", s.engy, "", "",
-          s.peakBin, s.peakVal, f.histRes ?? "", 32, "", hex(s.bins),
-        ].join(","));
-      }
     }
     const a2 = document.createElement("a");
     a2.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
-    a2.download = `hist_all_${all.length}frames.csv`;
+    a2.download = `hist_batches_${views.length}.csv`;
     a2.click();
-    feedback = `已导出 ${all.length} 发（含每批记录）到下载目录`;
+    feedback = `已导出 ${views.length} 批（含每批 161 B 原图）`;
     render();
   });
 
@@ -134,7 +127,25 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     tableEl.style.cssText = "flex:0 0 250px;max-height:440px;overflow:auto";
     plotEl.style.cssText = "flex:1 1 auto;min-width:0";
   }
-  let picked = 0;
+  let picked = "";                  /* "帧号:批号"，默认跟最新一批 */
+  const keyOf = (v) => `${v.frameNo}:${v.batch}`;
+
+  /* 左栏一行 = 一个批次的整图；旧版 161 B 单图也兼容成一条 */
+  function collectViews() {
+    const out = [];
+    for (const f of tunnel.state.frames.values()) {
+      if (f.batches && f.batches.length) {
+        for (const b of f.batches) out.push({ frameNo: f.frameNo, ...b });
+      } else if (f.hist && f.hist.length) {
+        let pi = 0, pv = 0;
+        for (let i = 0; i < f.hist.length; i++) if (f.hist[i] > pv) { pv = f.hist[i]; pi = i; }
+        out.push({ frameNo: f.frameNo, batch: f.histBatch ?? 0, phase: 0, res: f.histRes ?? 0,
+          startDelay: 0, tdcCm: 0, shots: 0, addedShots: 0, valid: 0, distCm: 0, engy: 0,
+          snr: 0, vldMv: 0, bins: f.hist, peakIdx: pi, peakVal: pv });
+      }
+    }
+    return out.sort((a, b) => (a.frameNo - b.frameNo) || (a.batch - b.batch));
+  }
 
   const seen = { status: -1, log: -1, data: -1 };
   const changed = (key) => {
@@ -143,7 +154,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     seen[key] = now;
     return true;
   };
-  /* 直方图：照 tofscope 的画法——canvas、网格、峰值标线、悬停读数 */
+  /* 直方图：canvas、网格、峰值标线、悬停读数（照 tofscope 的画法） */
   let cv = null, ctx = null, hoverBox = null, lastDraw = null;
   function ensureCanvas() {
     if (cv && plotEl.contains(cv)) return true;
@@ -163,18 +174,17 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const x = (e.clientX - r.left) * (lastDraw.width / r.width);
       const d = lastDraw;
       const idx = Math.max(0, Math.min(d.pts.length - 1, Math.floor((x - d.pad.l) / d.bw)));
-      const pt = d.pts[idx];
-      drawHist(lastDraw.frame, idx);
-      hoverBox.textContent = `${d.axis} ${pt.from} · ${pt.peak}`;
+      drawFigure(d.view, idx);
+      hoverBox.textContent = `字节 ${d.pts[idx].from} · 计数 ${d.pts[idx].peak}`;
     });
-    cv.addEventListener("mouseleave", () => { if (lastDraw) drawHist(lastDraw.frame, -1); });
+    cv.addEventListener("mouseleave", () => { if (lastDraw) drawFigure(lastDraw.view, -1); });
     return true;
   }
 
-  /* 累加曲线：横轴=批号，红线=峰值，蓝线=每批总能量 */
+  /* 同一发各批的趋势：横轴批号，红=峰值，蓝=总能量 */
   let accCv = null, accCtx = null;
-  function drawAcc(frame) {
-    const series = frame?.acc;
+  function drawTrend(view) {
+    const series = [...(tunnel.state.frames.get(view.frameNo)?.batches || [])].sort((a, b) => a.batch - b.batch);
     if (!plotEl) return;
     if (!accCv) {
       accCv = document.createElement("canvas");
@@ -191,16 +201,16 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (accCv.height !== Math.round(H * dpr)) accCv.height = Math.round(H * dpr);
     accCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     accCtx.clearRect(0, 0, W, H);
-    const pad = { l: 42, r: 10, t: 14, b: 20 };
-    if (!series || !series.length) {
+    const pad = { l: 46, r: 10, t: 14, b: 20 };
+    if (series.length < 2) {
       accCtx.fillStyle = "#8ea1b5"; accCtx.font = "12px sans-serif";
-      accCtx.fillText("还没有累加批次数据：点「开始抓图」，再长按一次 SHOT", pad.l, H / 2);
+      accCtx.fillText(series.length ? "本帧只有 1 批" : "还没有批次数据：点「开始抓图」，再长按一次 SHOT", pad.l, H / 2);
       return;
     }
     const n = series.length, plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
     const mxP = Math.max(1, ...series.map((s) => s.peakVal));
     const mxE = Math.max(1, ...series.map((s) => s.engy));
-    const X = (i) => pad.l + (n === 1 ? plotW / 2 : (i * plotW) / (n - 1));
+    const X = (i) => pad.l + (i * plotW) / (n - 1);
     const line = (get, mx, color) => {
       accCtx.beginPath(); accCtx.strokeStyle = color; accCtx.lineWidth = 1.6;
       series.forEach((s, i) => { const y = pad.t + plotH - (get(s) / mx) * plotH; i ? accCtx.lineTo(X(i), y) : accCtx.moveTo(X(i), y); });
@@ -212,60 +222,43 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     line((s) => s.engy, mxE, "rgba(59,101,200,.85)");
     line((s) => s.peakVal, mxP, "rgba(217,83,79,.95)");
     accCtx.fillStyle = "#8ea1b5"; accCtx.font = "11px sans-serif";
-    accCtx.fillText(`${n} 批 · 峰(红)≤${mxP} · 能量(蓝)≤${mxE}`, pad.l, H - 6);
-    series.forEach((s, i) => { if (i % Math.ceil(n / 8) === 0) accCtx.fillText(`B${s.batch}`, X(i) - 6, H - 6 + 0); });
+    accCtx.fillText(`#${view.frameNo} · ${n} 批 · 峰(红)≤${mxP} · 能量(蓝)≤${mxE}`, pad.l, H - 6);
   }
 
-  /* 没有 161 B 整图时，用该帧最强批的 32 点缩略顶上，保证每发都有图 */
-  function bestAccBins(frame) {
-    const acc = frame?.acc;
-    if (!acc || !acc.length) return null;
-    const best = acc.reduce((a, b) => (b.peakVal > a.peakVal ? b : a));
-    const arr = Uint8Array.from(best.bins);
-    arr.batch = best.batch;
-    return arr;
-  }
-
-  function drawHist(frame, hoverIdx = -1) {
+  function drawFigure(view, hoverIdx = -1) {
     if (!ensureCanvas() || !ctx) return;
-    const h = frame?.hist || bestAccBins(frame);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const W = plotEl.clientWidth || 640, H = 340;
     if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
     if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
-    /* frame 可能是 undefined（还没收到任何一条），这里必须整体判空：
-     * 否则 undefined === undefined 成立，接着读 lastDraw.width 就抛异常，
-     * render() 被中断，界面就永远停在上一句"正在发送 OPEN…"。 */
-    if (hoverIdx < 0 && lastDraw && frame && lastDraw.frame === frame &&
+    if (hoverIdx < 0 && lastDraw && view && lastDraw.view === view &&
         lastDraw.width === W && lastDraw.hoverIdx < 0) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    const pad = { l: 42, r: 10, t: 18, b: 28 };
+    const pad = { l: 46, r: 10, t: 18, b: 28 };
+    const h = view?.bins;
     if (!h || !h.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
-      ctx.fillText("没有已收齐的图：点「抓下一发」，接单后长按 SHOT", pad.l, H / 2);
+      ctx.fillText("没有已收齐的图：点「开始抓图」，再长按 SHOT", pad.l, H / 2);
       hoverBox.textContent = ""; lastDraw = null; return;
     }
-    const raw = frame.histKind === "raw" || !frame.hist;
-    if (!frame.hist && h.batch !== undefined) frame = { ...frame, histBatch: h.batch, histRes: frame.acc?.find((s) => s.batch === h.batch)?.res };
-    const axis = raw ? "字节" : "分组";
     const pts = Array.from(h, (v, i) => ({ from: i, peak: v }));
-    if (hoverIdx < 0) hoverBox.textContent = raw
-      ? `帧 #${frame.frameNo} · S0 第 ${frame.histBatch} 批 · 档位 RES${frame.histRes ?? "?"} · ${frame.hist ? h.length + " B" : "32 点缩略"} · 横轴：` + (frame.hist ? "字节位置" : "缩略组")
-      : "旧版抽点图 · 横轴：分组";
+    if (hoverIdx < 0) {
+      const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
+      hoverBox.textContent = `帧 #${view.frameNo} · 第 ${view.batch} 批 · 阶段 ${view.phase} · RES${view.res}`
+        + ` · 峰 字节${view.peakIdx}=${view.peakVal} · 芯片判距 ${dist} · 发数 ${view.shots} · ${view.bins.length} B`;
+    }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
     const bw = plotW / pts.length;
     const X = (i) => pad.l + i * bw;
     const Y = (v) => pad.t + plotH - (v / top) * plotH;
-    /* 网格 + Y 轴刻度 */
     ctx.strokeStyle = "#e8eef5"; ctx.fillStyle = "#8ea1b5"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
     for (let g = 0; g <= 4; g++) {
       const v = (top / 4) * g, y = Y(v);
       ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
       ctx.fillText(String(Math.round(v)), 6, y + 3);
     }
-    /* 柱 */
     const grad = ctx.createLinearGradient(0, pad.t, 0, H - pad.b);
     grad.addColorStop(0, "rgba(59,101,200,.95)");
     grad.addColorStop(1, "rgba(59,101,200,.35)");
@@ -275,32 +268,28 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       ctx.fillStyle = i === hi ? "rgba(217,83,79,.9)" : grad;
       ctx.fillRect(X(i) + 0.5, y, Math.max(bw - 0.5, 0.5), H - pad.b - y);
     });
-    /* X 轴：标米 */
     ctx.strokeStyle = "#c9d6e3"; ctx.beginPath();
     ctx.moveTo(pad.l, H - pad.b); ctx.lineTo(W - pad.r, H - pad.b); ctx.stroke();
     ctx.fillStyle = "#8ea1b5";
-    const ticks = 6;
+    const ticks = 10;
     for (let g = 0; g <= ticks; g++) {
       const i = Math.round((pts.length - 1) * g / ticks);
       const x = X(i);
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
-      const label = String(pts[i].from);
-      ctx.fillText(label, Math.min(x - 10, W - pad.r - 26), H - pad.b + 17);
+      ctx.fillText(String(pts[i].from), Math.min(x - 6, W - pad.r - 20), H - pad.b + 17);
     }
-    /* 峰标线 */
     const px = X(hi) + bw / 2;
     ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
     ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "rgba(217,83,79,.92)";
-    const label = `${axis} ${pts[hi].from}`;
-    ctx.fillText(label, Math.min(px + 4, W - pad.r - 46), pad.t + 10);
-    /* 悬停十字线 */
+    const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)}m` : "-";
+    ctx.fillText(`字节 ${pts[hi].from} · ${dist}`, Math.min(px + 4, W - pad.r - 96), pad.t + 10);
     if (hoverIdx >= 0 && hoverIdx < pts.length) {
       const hx = X(hoverIdx) + bw / 2;
       ctx.strokeStyle = "rgba(60,80,100,.45)"; ctx.beginPath();
       ctx.moveTo(hx, pad.t); ctx.lineTo(hx, H - pad.b); ctx.stroke();
     }
-    lastDraw = { frame, pts, bw, pad, axis, width: W, hoverIdx };
+    lastDraw = { view, pts, bw, pad, width: W, hoverIdx };
   }
 
   function render() {
@@ -322,16 +311,17 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       if (!st.active) { feedback = "会话已结束，抓图关闭"; capture = null; }
       else if (c?.id === capture.id) {
         capture.ack = true;
-        if (c.code === 2) feedback = `本帧 ${c.batches} 批已传${c.drops ? `（丢 ${c.drops}）` : ""} · 最强批 B${c.bestBatch}`;
-        else if (c.code === 1) feedback = "抓图中（常驻）：每次长按都会逐批回传";
+        if (c.code === 3) { feedback = "抓图已停止"; capture = null; }
+        else if (c.code === 2) feedback = `本帧 #${c.frame} ${c.batches} 批已传完`;
+        else if (c.code === 1) feedback = "抓图中（常驻）：每批都会推整图，再点一次停止";
       } else if (!capture.ack && Date.now() >= capture.until) {
-        feedback = "未收到主控接单，请确认 M/S 均为流式版";
+        feedback = "未收到主控接单，请确认 M 为逐批图版本";
         capture = null;
       }
     }
     updateButtons();
     const message = feedback || (st.active && st.session === session
-      ? `调试中 · 会话 0x${st.session.toString(16)} · 最近 ${st.frames.size} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.caps & RAW161_CAP ? "" : " · 当前 M 不支持原样抓图"}${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
+      ? `调试中 · 会话 0x${st.session.toString(16)} · 收到 ${collectViews().length} 批 · 丢 ${st.drops} B${st.caps & CAP_HIST ? "" : " · 当前 M 不支持逐批图"}${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
       : (st.ready && st.session === session ? "会话已结束" : "空闲（未进入调试）"));
     if (disableChanged || status.textContent !== message) status.textContent = message;
 
@@ -341,41 +331,46 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
 
     if (!changed("data")) return;
-    const frames = [...st.frames.values()].reverse();
-    const last = frames[0];
+    const views = collectViews().reverse();
+    if (!picked && views.length) picked = keyOf(views[0]);
     if (tableEl) {
       const rows = [];
-      for (const f of frames.slice(0, 60)) {
-        const best = f.records.filter((r) => r.flags & MF.HAS_PEAK).pop();
-        const any = best || f.records[0];
-        const ok = !!best;
-        rows.push(`<div class="tunRow${f.frameNo === picked ? " sel" : ""}" data-no="${f.frameNo}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${f.frameNo === picked ? "background:#eef3ff;font-weight:600" : ""}">`
-          + `<b>#${f.frameNo}</b> ${any ? cm(any.distCm) : "—"} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
-          + `${f.hist ? ' <span style="color:#3b65c8">图</span>' : (f.acc?.length ? ' <span style="color:#7a8ba0">缩</span>' : "")}`
-          + `${f.acc?.length ? ` <span style="color:#999">${f.acc.length}批</span>` : ""}</div>`);
+      for (const v of views.slice(0, 80)) {
+        const ok = !!v.distCm;
+        const dist = v.distCm ? `${(v.distCm / 100).toFixed(2)} m` : "—";
+        rows.push(`<div class="tunRow${keyOf(v) === picked ? " sel" : ""}" data-key="${keyOf(v)}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${keyOf(v) === picked ? "background:#eef3ff;font-weight:600" : ""}">`
+          + `<b>#${v.frameNo}</b> B${v.batch} ${dist} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
+          + ` <span style="color:#3b65c8">峰${v.peakVal}</span>`
+          + ` <span style="color:#999">${v.shots}发</span></div>`);
       }
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
 
-    if (plotEl) drawAcc(frames.find((f) => f.frameNo === picked) || frames.find((f) => f.acc?.length));
-    if (plotEl) drawHist(frames.find((f) => f.frameNo === picked) || frames.find((f) => f.hist && f.hist.length) || last);
+    let view = views.find((v) => keyOf(v) === picked);
+    if (!view) view = views[0];
+    if (!view) view = collectViews()[0];
+    if (plotEl && view) { drawTrend(view); drawFigure(view); }
   }
 
   if (tableEl && typeof tableEl.addEventListener === "function") tableEl.addEventListener("click", (e) => {
     const row = e.target.closest?.(".tunRow");
     if (!row) return;
-    picked = Number(row.dataset.no) || 0;
+    picked = row.dataset.key || "";
     seen.data = -1;
     render();
   });
-  /* 抓到新图时自动选中那一发 */
-  let lastHistNo = 0;
+  /* 用户没手动选时，自动跟最新一批；手动选过就钉住不动 */
+  let autoFollow = true;
+  if (tableEl && typeof tableEl.addEventListener === "function") tableEl.addEventListener("click", () => { autoFollow = false; });
   setInterval(() => {
-    const frames = [...tunnel.state.frames.values()];
-    const f = frames.reverse().find((x) => x.hist && x.hist.length);
-    if (f && f.frameNo !== lastHistNo) { lastHistNo = f.frameNo; picked = f.frameNo; seen.data = -1; }
+    if (!autoFollow) { render(); return; }
+    const views = collectViews();
+    if (views.length) {
+      const k = keyOf(views[views.length - 1]);
+      if (k !== picked) { picked = k; seen.data = -1; }
+    }
     render();
   }, 400);
   render();
-  return { render };
+  return { render, collectViews };
 }
