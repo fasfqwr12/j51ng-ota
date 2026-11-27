@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { T, MF, makeFrame, createTunnel, classify, openCommand, histCommand } from "./dbg_tunnel.mjs";
+import { T, MF, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP } from "./dbg_tunnel.mjs";
 
 /* 造一条 MEAS 记录载荷（22 B 小端，和固件 dbg_meas_rec_t 一致） */
 function measPayload({ frameNo = 1, stage = 0, batch = 1, shots = 128, dist = 0, engy = 0, snr = 0, flags = 0, stop = 2, bins = new Array(8).fill(0) }) {
@@ -79,17 +79,34 @@ test("未带帧号的文本只保留在会话日志里", () => {
   assert.equal(tun.state.frames.get(5).text.length, 0);
 });
 
-test("全图分片按帧号挂上原始字节", () => {
-  const tun = createTunnel();
-  const raw = new Uint8Array(161).map((_, i) => i & 0xff);
-  const seg = new Uint8Array(4 + raw.length);
-  seg[0] = 6; seg[1] = 0; seg[2] = 0; seg[3] = 2;
-  seg.set(raw, 4);
-  tun.push(makeFrame(T.HIST_SEG, 1, 3, seg));
-  const f = tun.state.frames.get(6);
-  assert.equal(f.histLen, 161);
-  assert.equal(f.histBatch, 2);
-  assert.equal(f.hist[10], 10);
+test("原样抓图：接单和坏帧不算有图，14 个通知重组成完整 161 B", () => {
+  const tun = createTunnel(), sid = 0x2345, id = 0x3456;
+  tun.push(makeFrame(T.READY, sid, 0, Uint8Array.of(1, 224, 128, 8, RAW161_CAP, 0)));
+  const cmd = rawCommand(sid, id);
+  assert.equal(cmd.length + 7, 19); // 默认 ATT MTU 下仍可单次写入
+  assert.deepEqual([...cmd.slice(4, 10)], [0x18, 0x45, 0x23, 0x56, 0x34, 0]);
+  tun.push(makeFrame(T.HIST_STATE, sid, 1, Uint8Array.of(0x56, 0x34, 1)));
+  assert.deepEqual(tun.state.capture, {id, code: 1});
+  assert.equal(tun.frames.size, 0);
+  const raw = Uint8Array.from({length: 161}, (_, i) => (i * 127) & 0xff);
+  const payload = Uint8Array.of(0x56, 0x34, 6, 0, 0, 1, 5, ...raw);
+  tun.push(makeFrame(T.HIST_SEG, sid + 1, 2, payload));
+  tun.push(makeFrame(T.HIST_SEG, sid, 2, payload.slice(0, -1)));
+  const bad = makeFrame(T.HIST_SEG, sid, 2, payload); bad[20] ^= 1;
+  tun.push(bad);
+  assert.equal(tun.frames.size, 0);
+  assert.equal(tun.state.badFrames, 1);
+  const frame = makeFrame(T.HIST_SEG, sid, 3, payload);
+  assert.equal(frame.length, 180);
+  for (let i = 0; i < frame.length - 11; i += 13) {
+    tun.push(frame.slice(i, i + 13));
+    assert.equal(tun.frames.size, 0);
+  }
+  tun.push(frame.slice(169));
+  const f = tun.frames.get(6);
+  assert.deepEqual(f.hist, raw);
+  assert.equal(f.histLen, 161); assert.equal(f.histBatch, 1); assert.equal(f.histRes, 5);
+  assert.deepEqual(tun.state.capture, {id, code: 4, frameNo: 6});
 });
 
 test("HIST_REQ 命令带阶段/批号/偏移", () => {
@@ -191,4 +208,11 @@ test("HIST_DS keeps all 128 points for the plot", () => {
   assert.equal(g.hist.length, 128);
   assert.equal(g.histKind, "ds");
   assert.equal(Math.max(...g.hist), 255);
+});
+
+
+test("旧版 132 B 抽点包也保留全部 128 点", () => {
+  const tun = createTunnel(), pts = Uint8Array.from({length: 128}, (_, i) => i);
+  tun.push(makeFrame(T.HIST_DS, 0x1234, 0, Uint8Array.of(7, 0, 0, 1, ...pts)));
+  assert.deepEqual(tun.frames.get(7).hist, pts);
 });
