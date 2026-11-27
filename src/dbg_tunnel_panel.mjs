@@ -34,20 +34,27 @@ export function bindTunnelPanel(tunnel, sendFrame) {
 
   function updateButtons() {
     const active = tunnel.state.active && tunnel.state.session === session;
-    if (openBtn) openBtn.disabled = busy || !!deadline || active;
-    if (closeBtn) closeBtn.disabled = busy || !!deadline || !active;
+    /* 进入/退出都由人工决定：两个按钮常亮，不再自动禁用。 */
+    if (openBtn) openBtn.disabled = false;
+    if (closeBtn) closeBtn.disabled = false;
     if (histBtn) { histBtn.disabled = busy || !!deadline || !active || !(tunnel.state.caps & CAP_HIST);
       histBtn.textContent = capture ? "停止抓图" : "开始抓图"; }
   }
 
   async function command(open) {
-    if (busy || deadline) return;
+    if (busy) return;
+    deadline = 0;                       /* 手动点击即打断上一次等待 */
     if (open) {
-      if (tunnel.state.active && tunnel.state.session === session) return;
+      if (tunnel.state.active && tunnel.state.session === session) {
+        feedback = "已在这个调试会话里"; render(); return;
+      }
       tunnel.reset();
       session = (Math.random() * 0xffff) | 1;
       setArmed(true);
-    } else if (!tunnel.state.active || tunnel.state.session !== session) return;
+    } else {
+      if (!tunnel.state.active) { feedback = "当前没有调试会话，无需退出"; render(); return; }
+      if (tunnel.state.session) session = tunnel.state.session;
+    }
     busy = true;
     capture = null;
     feedback = open ? "正在发送 OPEN…" : "正在发送 CLOSE…";
