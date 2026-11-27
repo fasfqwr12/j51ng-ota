@@ -172,6 +172,10 @@ export function createTunnel() {
         }
         g.histLen = g.hist.length;
         g.histKind = "ds";
+        if (plen === 140) {
+          updates.log++;
+          log.push(`[全图] 帧#${no} ${g.hist.length} 点 · 每点 ${g.histPpb} bin · RES${g.histRes} · 峰 bin${g.histPeak}(${(g.histPeak * Math.pow(2, g.histRes) * g.histTdc / 100).toFixed(2)} m)`);
+        }
         updates.data++;
         break;
       }
