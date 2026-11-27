@@ -345,7 +345,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const last = frames[0];
     if (tableEl) {
       const rows = [];
-      for (const f of frames.slice(0, 40)) {
+      for (const f of frames.slice(0, 60)) {
         const best = f.records.filter((r) => r.flags & MF.HAS_PEAK).pop();
         const any = best || f.records[0];
         const ok = !!best;

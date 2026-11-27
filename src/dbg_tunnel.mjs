@@ -88,12 +88,23 @@ export function createTunnel() {
     badFrames: 0, lastAlive: null, caps: 0, capture: null, frames,
   };
 
+  /* 容量：有图的最多留 50 发（按帧号先进先出淘汰），没图的只留最近 30 发。
+   * 这样连续抓一段时，带图/带缩略的帧不会被无峰帧挤掉。 */
+  const KEEP_IMG = 50, KEEP_PLAIN = 30;
+  const hasData = (f) => !!(f.hist || (f.acc && f.acc.length));
+  function trim() {
+    const img = [...frames.values()].filter(hasData);
+    if (img.length > KEEP_IMG) for (const f of img.slice(0, img.length - KEEP_IMG)) frames.delete(f.frameNo);
+    const plain = [...frames.values()].filter((f) => !hasData(f));
+    if (plain.length > KEEP_PLAIN) for (const f of plain.slice(0, plain.length - KEEP_PLAIN)) frames.delete(f.frameNo);
+  }
+
   function frameOf(no) {
     let f = frames.get(no);
     if (!f) {
-      if (frames.size >= 24) frames.delete(frames.keys().next().value);
       f = { frameNo: no, records: [], text: [], hist: null, histLen: 0 };
       frames.set(no, f);
+      trim();
     }
     return f;
   }
@@ -165,6 +176,7 @@ export function createTunnel() {
           batch: p[2], shots: p[3] | (p[4] << 8), peakBin: p[5] | (p[6] << 8),
           peakVal: p[7], engy: p[8] | (p[9] << 8), res: p[10], bins: Array.from(p.slice(11)),
         });
+        trim();
         g.histStage = 0;
         updates.data++;
         break;
@@ -176,6 +188,7 @@ export function createTunnel() {
         g.histLen = RAW161_BYTES;
         g.histKind = "raw";
         g.histBatch = p[4];
+        trim();
         g.histRes = p[5];
         g.histStage = 0;
         updates.data++;
