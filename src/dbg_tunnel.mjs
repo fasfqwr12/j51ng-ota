@@ -87,7 +87,7 @@ export function createTunnel() {
   let suppressUntil = 0;          /* 手动退出后这段时间不再"认领"设备的会话 */
   const state = {
     session: 0, ready: false, active: false, drops: 0, pending: 0,
-    badFrames: 0, lastAlive: null, caps: 0, capture: null, frames,
+    badFrames: 0, lastAlive: null, lastFrame: 0, caps: 0, capture: null, frames,
   };
 
   /* 容量：有图的留 50 发；不带图的只在最末尾留 3 发，给在途的图一个落脚机会，
@@ -116,6 +116,7 @@ export function createTunnel() {
     const plen = f[9];
     const p = f.slice(10, 10 + plen);
     const session = f[5] | (f[6] << 8);
+    state.lastFrame = Date.now();
     if (state.ready && type !== T.READY && session !== state.session) return;
     updates.status++;
     switch (type) {
@@ -274,6 +275,11 @@ export function createTunnel() {
       i += total;
     }
     buf = buf.slice(i);
+  }
+
+  /* 设备重启/掉线：一段时间没有任何帧就认为会话已失效，避免界面卡在"调试中"。 */
+  function markStale() {
+    state.active = false; state.ready = false; state.capture = null;
   }
 
   /* 手动退出：本地立即视为断开，10 s 内不自动接回（设备自己 5 s 空闲就会退出）。 */

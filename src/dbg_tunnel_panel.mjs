@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=17";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=18";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -45,8 +45,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (busy) return;
     deadline = 0;                       /* 手动点击即打断上一次等待 */
     if (open) {
-      if (tunnel.state.active && tunnel.state.session === session) {
-        feedback = "已在这个调试会话里"; render(); return;
+      const st0 = tunnel.state;
+      const fresh = st0.lastFrame && (Date.now() - st0.lastFrame < 3000);
+      if (st0.active && st0.session === session && fresh) {
+        feedback = "已在这个调试会话里（3 s 内收到过设备帧）"; render(); return;
       }
       tunnel.reset();
       session = (Math.random() * 0xffff) | 1;
@@ -81,6 +83,15 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   openBtn?.addEventListener("click", () => command(true));
   closeBtn?.addEventListener("click", () => { setArmed(false); command(false); });
   /* 页面刷新/切回来时：设备还在调试就直接接管会话；还没进就自动重连。 */
+  /* 3 s 没有设备帧 = 会话已失效（固件重启/掉线），界面自动回到空闲。 */
+  setInterval(() => {
+    const st = tunnel.state;
+    if (st.active && st.lastFrame && Date.now() - st.lastFrame > 3000) {
+      tunnel.markStale?.();
+      feedback = "设备 3 s 无帧，已判定会话结束";
+      render();
+    }
+  }, 1000);
   let retries = 0;
   setInterval(() => {
     if (busy || deadline) return;
