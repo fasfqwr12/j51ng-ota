@@ -1,37 +1,37 @@
 {
-  "updated": 1795511585,
+  "updated": 1795764209,
   "items": [
     {
       "file": "M_app_latest.bin",
       "role": "app",
       "target": "M",
       "targetName": "主控 M",
-      "title": "N2SE_M APP v1.91 crc=0xF2478473",
-      "size": 97324,
-      "fileSize": 97324,
-      "sha256": "161d528eb4b272476c40fb79ffa45cac432ab65961e9f863865924683d580d79",
-      "version": "v1.91",
+      "title": "N2SE_M APP v1.154 crc=0x10F450AF",
+      "size": 104388,
+      "fileSize": 104388,
+      "sha256": "2cf2549fcca024b5205a4f5b31488f897b110545ba66f093260b03f343d4522a",
+      "version": "v1.154",
       "model": "N2SE_M",
-      "appCrc": "0xF2478473",
-      "codeSize": 96812,
+      "appCrc": "0x10F450AF",
+      "codeSize": 103876,
       "imgType": 0,
-      "mtime": 1795511585.2176633
+      "mtime": 1795764209.0287638
     },
     {
       "file": "S_app_latest.bin",
       "role": "app",
       "target": "S",
       "targetName": "蓝牙板 S",
-      "title": "N2SE_S APP v1.19 crc=0xEA40DA11",
-      "size": 46820,
-      "fileSize": 46820,
-      "sha256": "0a4f04718f08a29026737dacd0d78b962a02d0eda12bb1aea61d63858ac6e3a1",
-      "version": "v1.19",
+      "title": "N2SE_S APP v1.22 crc=0x47D54C7E",
+      "size": 46868,
+      "fileSize": 46868,
+      "sha256": "e1913a518db2277a4537ee681d6492b7522e07aa768297aaa71c3cb0e3688027",
+      "version": "v1.22",
       "model": "N2SE_S",
-      "appCrc": "0xEA40DA11",
-      "codeSize": 46308,
+      "appCrc": "0x47D54C7E",
+      "codeSize": 46356,
       "imgType": 0,
-      "mtime": 1795511585.1864145
+      "mtime": 1795742842.2397592
     }
   ]
 }
