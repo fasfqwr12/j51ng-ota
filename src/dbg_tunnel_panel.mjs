@@ -132,13 +132,14 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
 
     if (plotEl) {
-      const h = last?.hist;
+      const hf = frames.find((f) => f.hist && f.hist.length) || last;
+      const h = hf?.hist;
       if (!h || !h.length) {
-        plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发还没有直方图，点「抓一次直方图」再按一次 SHOT。` : ""}</p>`;
+        plotEl.innerHTML = `<p class="hint">${last ? `还没有直方图：点「抓一次直方图」，再按一次 SHOT。` : ""}</p>`;
       } else {
-        const ds = last.histKind === "ds";
+        const ds = hf.histKind === "ds";
         /* 用同批的 peakBin / distCm 反算 cm/bin，再把 30 m 标尺画出来 */
-        const bpcm = ds && last.distCm > 0 && last.peakBin > 0 ? last.peakBin / last.distCm : 0;
+        const bpcm = ds && hf.distCm > 0 && hf.peakBin > 0 ? hf.peakBin / hf.distCm : 0;
         const winCm = bpcm > 0 ? Math.round((128 * 12) / bpcm) : 0;
         const m30 = bpcm > 0 ? (3000 * bpcm) / (128 * 12) * 100 : 0;
         const pts = ds ? Array.from(h, (v, i) => ({ from: i * 48, to: i * 48 + 47, peak: v }))
@@ -155,10 +156,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         const grid = [0, 25, 50, 75, 100].map((v) =>
           `<line x1="0" y1="${96 - v * 0.88}%" x2="100%" y2="${96 - v * 0.88}%" stroke="#e6e6e6" stroke-width="0.4"/>`).join("");
         plotEl.innerHTML =
-          `<div class="histHead"><b>第 ${last.frameNo} 发</b> · ${stageName(last.histStage ?? 0)} 第 ${last.histBatch ?? 0} 批 · `
-          + (ds ? `抽点直方图 ${pts.length} 点（每点=48 bin 峰值）` : `局部原始 ${last.histLen} B`)
+          `<div class="histHead"><b>第 ${hf.frameNo} 发</b> · ${stageName(hf.histStage ?? 0)} 第 ${hf.histBatch ?? 0} 批 · `
+          + (ds ? `抽点直方图 ${pts.length} 点（每点=48 bin 峰值）` : `局部原始 ${hf.histLen} B`)
           + ` · 峰值 ${top}${ds ? ` @ bin ${pts[hi].from}–${pts[hi].to}` : ""}</div>`
-          + `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:220px;background:#fff">${grid}${bars}`
+          + `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:320px;background:#fff">${grid}${bars}`
           + `<line x1="0" y1="96%" x2="100%" y2="96%" stroke="#999" stroke-width="0.5"/>`
           + (m30 > 0 && m30 < 100 ? `<line x1="${m30.toFixed(2)}%" y1="6%" x2="${m30.toFixed(2)}%" y2="96%" stroke="#e67e22" stroke-width="0.6" stroke-dasharray="2 2"/>` : "")
           + `</svg>`
