@@ -14,31 +14,56 @@ export function previewMaxBuckets(samples, limit = 24) {
   });
 }
 
-export function bindTunnelPanel(tunnel, api, buildFrame) {
+export function bindTunnelPanel(tunnel, sendFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
   const $ = (id) => document.getElementById(id);
   const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear");
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
-  let session = 0x1234;
+  let session = 0;
+  let busy = false, deadline = 0, feedback = "";
 
-  function send(frame) {
-    if (!api?.connected()) { status.textContent = "未连接设备"; return; }
-    api.send(DBG_TUN_APP, buildFrame(DBG_TUN_APP, frame)).catch((e) => { status.textContent = e.message; });
+  function updateButtons() {
+    const active = tunnel.state.active && tunnel.state.session === session;
+    if (openBtn) openBtn.disabled = busy || !!deadline || active;
+    if (closeBtn) closeBtn.disabled = busy || !!deadline || !active;
   }
 
-  openBtn?.addEventListener("click", () => {
-    tunnel.reset();
-    session = (Math.random() * 0xffff) | 1;
-    send(openCommand(session));
-    status.textContent = "已发 OPEN，等主控 READY…";
-  });
-  closeBtn?.addEventListener("click", () => {
-    send(closeCommand(session));
-    status.textContent = "已发 CLOSE";
-  });
-  clearBtn?.addEventListener("click", () => { tunnel.reset(); render(); });
+  async function command(open) {
+    if (busy || deadline) return;
+    if (open) {
+      if (tunnel.state.active && tunnel.state.session === session) return;
+      tunnel.reset();
+      session = (Math.random() * 0xffff) | 1;
+    } else if (!tunnel.state.active || tunnel.state.session !== session) return;
+    busy = true;
+    feedback = open ? "正在发送 OPEN…" : "正在发送 CLOSE…";
+    render();
+    try {
+      await sendFrame(DBG_TUN_APP, open ? openCommand(session) : closeCommand(session));
+      if (open) {
+        feedback = "OPEN 已发送，等待主控 READY…";
+        deadline = Date.now() + 2500;
+      } else {
+        feedback = "CLOSE 已发送，等待回执…";
+        deadline = Date.now() + 2500;
+      }
+    } catch (e) {
+      feedback = `发送失败：${e.message}`;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
 
+  openBtn?.addEventListener("click", () => command(true));
+  closeBtn?.addEventListener("click", () => command(false));
+  clearBtn?.addEventListener("click", () => {
+    tunnel.log.length = 0;
+    tunnel.frames.clear();
+    tunnel.updates.status++; tunnel.updates.log++; tunnel.updates.data++;
+    render();
+  });
 
   const stageName = (s) => (s === 0 ? "S0" : s === 1 ? "S1" : "S2");
   const cm = (v) => (v ? (v / 100).toFixed(2) + " m" : "—");
@@ -53,9 +78,22 @@ export function bindTunnelPanel(tunnel, api, buildFrame) {
   function render() {
     if (box.closest?.('[hidden]') || box.getClientRects?.().length === 0 || document.hidden) return;
     const st = tunnel.state;
-    if (changed("status")) status.textContent = st.active
-      ? `调试中 · 会话 0x${st.session.toString(16)} · 已收 近 ${st.frames.size} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
-      : (st.ready ? "会话已结束" : "空闲（未进入调试）");
+    const disableChanged = changed("status");
+    if (deadline) {
+      const closing = feedback.startsWith("CLOSE");
+      if (st.session === session && (closing ? !st.active : st.active)) {
+        deadline = 0;
+        feedback = "";
+      } else if (Date.now() >= deadline) {
+        deadline = 0;
+        feedback = closing ? "CLOSE 已发送，但未收到回执" : "OPEN 已发送，但未收到 READY；请核对 M/S 调试固件";
+      }
+    }
+    updateButtons();
+    const message = feedback || (st.active && st.session === session
+      ? `调试中 · 会话 0x${st.session.toString(16)} · 最近 ${st.frames.size} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
+      : (st.ready && st.session === session ? "会话已结束" : "空闲（未进入调试）"));
+    if (disableChanged || status.textContent !== message) status.textContent = message;
 
     if (logEl && changed("log")) {
       logEl.textContent = tunnel.log.slice(-200).join("\n");

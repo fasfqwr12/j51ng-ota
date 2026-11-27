@@ -1,7 +1,7 @@
 import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=12";
 import { bindEchoPanel } from "./echo_panel.mjs?v=12";
 import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=3";
-import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=3";
+import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=4";
 
 /* ============================================================
  * board.js —— 「测距板」tab：实时监控 + 下发
@@ -182,9 +182,9 @@ import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=3";
     if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 100));
   }
 
-  let pollPending = null, echoWriting = false;
+  let pollPending = null, debugWrites = 0;
   async function pollApiRx() {
-    if (!API_MODE || pollPending || echoWriting) return;
+    if (!API_MODE || pollPending || debugWrites) return;
     let done;
     pollPending = new Promise(resolve => { done = resolve; });
     try {
@@ -224,20 +224,21 @@ import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=3";
   /* 调试直通：主控推上来的 AA554447 帧，只归并、不解释直方图布局 */
   const tunnel = createTunnel();
 
-  const echoReader = createEchoReader(async (payload) => {
-    const api = window.__J51NG, frame = buildFrame(ECHO_READ, payload);
-    if (api?.connected()) return api.send(ECHO_READ, frame);
+  async function sendDebugFrame(cmd, payload) {
+    const api = window.__J51NG, frame = buildFrame(cmd, payload);
+    if (api?.connected()) return api.send(cmd, frame);
     if (!API_MODE) throw new Error("未连接设备，请先连接蓝牙。");
-    echoWriting = true;
+    debugWrites++;
     try { await pollPending; await apiSend(frame, AbortSignal.timeout(1700)); }
-    finally { echoWriting = false; }
-  });
+    finally { debugWrites--; }
+  }
+  const echoReader = createEchoReader(payload => sendDebugFrame(ECHO_READ, payload));
 
   /* ---------- 初始化 ---------- */
   function init() {
     logEl = $("bdLog");
     bindEchoPanel(echoReader);
-  bindTunnelPanel(tunnel, window.__J51NG, buildFrame);
+    bindTunnelPanel(tunnel, sendDebugFrame);
     const diagBtn = $("bdTwoPtDiag"), diagOut = $("bdTwoPtResult");
     diagBtn?.addEventListener("click", async () => {
       diagBtn.disabled = true;

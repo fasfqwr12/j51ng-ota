@@ -108,24 +108,52 @@ test("classify 区分四种结局", () => {
 });
 
 
-test("panel uses outer BLE frame builder before sending OPEN", async () => {
+test("production sender routes native BLE writes through /api/raw", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const source = readFileSync(new URL("./board.js", import.meta.url), "utf8");
+  const block = name => source.slice(source.indexOf(`  ${name}`), source.indexOf("\n  }", source.indexOf(`  ${name}`)) + 4);
+  let request;
+  const context = { Uint8Array, AbortSignal, window: {__J51NG: {connected: () => false}}, API_MODE: true,
+    debugWrites: 0, pollPending: null, fetch: async (url, options) => {request = {url, options}; return {ok: true};} };
+  const init = ["function buildFrame", "async function apiSend", "async function sendDebugFrame"].map(block).join("\n");
+  const send = runInNewContext(`${init}\nsendDebugFrame`, context);
+  const inner = openCommand(0x1234);
+  await send(0x2c, inner);
+  assert.equal(request.url, "/api/raw");
+  assert.equal(request.options.method, "POST");
+  const f = request.options.body;
+  assert.deepEqual(Array.from(f.subarray(0, 5)), [0x53, 0xa2, 15, 0, 0x2c]);
+  assert.deepEqual(f.subarray(5, -2), inner);
+  assert.equal(f.at(-2) | f.at(-1) << 8, f.subarray(0, -2).reduce((a,b) => a+b, 0));
+  assert.equal(context.debugWrites, 0);
+  context.window.__J51NG = {connected: () => true, send: async (code, frame) => {request = {code, frame};}};
+  await send(0x2c, inner);
+  assert.equal(request.code, 0x2c);
+  assert.deepEqual(request.frame, f);
+});
+
+test("panel keeps OPEN error visible and accepts matching READY", async () => {
   const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
-  let click, built, sent;
+  let click, fail = true, sid;
   const status = {};
   const elements = {bdTunnel: {}, bdTunStatus: status, bdTunOpen: {addEventListener: (_, fn) => {click = fn;}}};
   const oldDoc = globalThis.document, oldInterval = globalThis.setInterval;
   globalThis.document = {getElementById: id => elements[id]}; globalThis.setInterval = () => 0;
+  const tunnel = createTunnel();
   try {
-    const outer = Uint8Array.of(0x53, 0xa2);
-    bindTunnelPanel(createTunnel(), {connected: () => true, send: async (code, frame) => {sent = {code, frame};}},
-      (code, inner) => {built = {code, inner}; return outer;});
-    click();
-    assert.equal(built.code, 0x2c);
-    assert.deepEqual(Array.from(built.inner.subarray(0, 5)), [0xaa, 0x55, 0x44, 0x47, 0x11]);
-    assert.deepEqual(sent, {code: 0x2c, frame: outer});
+    const { render } = bindTunnelPanel(tunnel, async (code, inner) => {
+      assert.equal(code, 0x2c);
+      assert.equal(inner[4], 0x11);
+      sid = inner[5] | inner[6] << 8;
+      if (fail) throw new Error("测试未连接");
+    });
+    await click(); render(); assert.match(status.textContent, /发送失败.*测试未连接/);
+    fail = false; await click(); render(); assert.match(status.textContent, /等待主控 READY/);
+    tunnel.push(makeFrame(T.READY, sid, 0, Uint8Array.of(1, 224))); render();
+    assert.match(status.textContent, /调试中/);
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInterval; }
 });
-
 
 test("preview keeps narrow peaks with at most 24 bars", async () => {
   const { previewMaxBuckets } = await import("./dbg_tunnel_panel.mjs");
