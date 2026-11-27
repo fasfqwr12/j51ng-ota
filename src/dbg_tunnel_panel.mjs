@@ -137,9 +137,23 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   function collectViews() {
     const out = [];
     for (const f of tunnel.state.frames.values()) {
+      if (f.hist && f.hist.length && f.histPpb) {
+        /* 全图抽点：0~10.6 m 一条连续曲线（每点 histPpb 个 bin）。 */
+        const ppb = f.histPpb, res = f.histRes || 0, tdc = f.histTdc || 0.0416378, sd = f.histSd || 0;
+        const points = Array.from(f.hist, (val, i) => {
+          const bin = i * ppb;
+          return { bin, val, m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 };
+        });
+        const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
+        out.push({ frameNo: f.frameNo, batch: 0, ds: true, phase: f.histBatch || 0, res,
+          startDelay: sd, tdcCm: tdc, shots: 0, addedShots: 0, valid: f.histDist ? 1 : 0,
+          distCm: f.histDist || 0, engy: 0, snr: 0, vldMv: 0, raw: f.hist, points,
+          peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
+          sum: points.reduce((a, q) => a + q.val, 0) });
+      }
       if (f.batches && f.batches.length) {
         for (const b of f.batches) out.push({ frameNo: f.frameNo, ...b });
-      } else if (f.hist && f.hist.length) {
+      } else if (f.hist && f.hist.length && !f.histPpb) {
         const points = Array.from(f.hist, (val, bin) => ({ bin, val, m: bin }));
         const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
         out.push({ frameNo: f.frameNo, batch: f.histBatch ?? 0, phase: 0, res: f.histRes ?? 0,
@@ -347,7 +361,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           + `<b>#${v.frameNo}</b> B${v.batch} ${dist} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
           + ` <span style="color:#3b65c8">峰${v.peakVal}</span>`
           + ` <span style="color:#999">${v.shots}发</span>`
-          + ` <span style="color:${v.sum >= 100 ? "#2e7d32" : "#c0392b"}">Σ${v.sum}</span></div>`);
+          + ` <span style="color:${v.sum >= 100 ? "#2e7d32" : "#c0392b"}">Σ${v.sum}</span>`
+          + (v.ds ? ` <span style="color:#1565c0">全图${v.points.length}点</span>` : "") + `</div>`);
       }
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }

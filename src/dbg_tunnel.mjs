@@ -151,11 +151,23 @@ export function createTunnel() {
         break;
       }
       case T.HIST_DS: {
-        if (plen !== 132 && plen !== 136) break;
+        if (plen !== 140 && plen !== 132 && plen !== 136) break;
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
-        g.histStage = p[2]; g.histBatch = p[3];
-        g.hist = p.slice(plen === 136 ? 8 : 4);
+        if (plen === 140) {
+          /* 新版：每点 bin 数、分辨率、tdc、起始延时都带上，米轴可直接算。 */
+          g.histPpb = p[2] || 1;
+          g.histBatch = p[3];
+          g.histPeak = p[4] | (p[5] << 8);
+          g.histDist = p[6] | (p[7] << 8);
+          g.histRes = p[8];
+          g.histTdc = (p[9] | (p[10] << 8)) / 100;
+          g.histSd = p[11];
+          g.hist = p.slice(12);
+        } else {
+          g.histStage = p[2]; g.histBatch = p[3];
+          g.hist = p.slice(plen === 136 ? 8 : 4);
+        }
         g.histLen = g.hist.length;
         g.histKind = "ds";
         updates.data++;

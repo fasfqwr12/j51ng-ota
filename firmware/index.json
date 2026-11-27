@@ -1,5 +1,5 @@
 {
-  "updated": 1795764424,
+  "updated": 1795764518,
   "items": [
     {
       "file": "M_app_latest.bin",
@@ -9,13 +9,13 @@
       "title": "N2SE_M APP v1.155 crc=0x359C9E46",
       "size": 104316,
       "fileSize": 104316,
-      "sha256": "1f05aabf9653d0518035012deb53cd4b8261fb79824a5130f1e3e523275d46d1",
+      "sha256": "7daa2895b4e438e251b10795b5024ce81b5801f6e14af4187e9a6e6b4025825d",
       "version": "v1.155",
       "model": "N2SE_M",
       "appCrc": "0x359C9E46",
       "codeSize": 103804,
       "imgType": 0,
-      "mtime": 1795764424.973602
+      "mtime": 1795764517.296857
     },
     {
       "file": "S_app_latest.bin",
@@ -25,13 +25,13 @@
       "title": "N2SE_S APP v1.24 crc=0x47D54C7E",
       "size": 46868,
       "fileSize": 46868,
-      "sha256": "a9c2d727df65ad0c1459b3a0d06f08b72e68323711c91fdbf924556b3b7829c8",
+      "sha256": "254c753b2f47eed1fdb870d4ce6fd45a5a741c0c9a2fe8c2724755979de63bc5",
       "version": "v1.24",
       "model": "N2SE_S",
       "appCrc": "0x47D54C7E",
       "codeSize": 46356,
       "imgType": 0,
-      "mtime": 1795764417.9726884
+      "mtime": 1795764518.744699
     }
   ]
 }

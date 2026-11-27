@@ -121,6 +121,21 @@ test("逐批抓图：接单、每批一条 189 B 整图、帧尾带批数", () =
 });
 
 
+
+test("HIST_DS 140：带上分辨率/tdc/每点 bin 数", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.READY, 1, 0, Uint8Array.of(1, 224, 128, 8, CAP_HIST, 2)));
+  const pl = new Uint8Array(140);
+  pl[0] = 7; pl[2] = 2; pl[3] = 3; pl[8] = 0; pl[9] = 0xa0; pl[10] = 0x01; pl[11] = 0;
+  for (let i = 0; i < 128; i++) pl[12 + i] = i & 0xff;
+  tun.push(makeFrame(T.HIST_DS, 1, 1, pl));
+  const g = [...tun.state.frames.values()].pop();
+  assert.equal(g.histPpb, 2);
+  assert.equal(g.histRes, 0);
+  assert.ok(Math.abs(g.histTdc - 4.16) < 1e-6, "tdc 416 -> 4.16 cm");
+  assert.equal(g.hist.length, 128);
+});
+
 test("导出：一批一行，含米轴与 161 B", async () => {
   const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
   const els = {}; const mk = (id) => (els[id] = els[id] || { style: {}, textContent: "", disabled: false,
