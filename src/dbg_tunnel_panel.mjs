@@ -101,6 +101,106 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     seen[key] = now;
     return true;
   };
+  /* 直方图：照 tofscope 的画法——canvas、网格、峰值标线、悬停读数 */
+  let cv = null, ctx = null, hoverBox = null, lastDraw = null;
+  function ensureCanvas() {
+    if (cv && plotEl.contains(cv)) return true;
+    if (!plotEl || typeof document.createElement !== "function") return false;
+    plotEl.innerHTML = "";
+    cv = document.createElement("canvas");
+    cv.style.cssText = "width:100%;height:340px;display:block;background:#fff;border:1px solid #e8eef5;border-radius:6px";
+    plotEl.appendChild(cv);
+    hoverBox = document.createElement("div");
+    hoverBox.className = "meta";
+    hoverBox.textContent = "把鼠标移到图上可读数";
+    plotEl.appendChild(hoverBox);
+    ctx = cv.getContext && cv.getContext("2d");
+    cv.addEventListener("mousemove", (e) => {
+      if (!lastDraw || !ctx) return;
+      const r = cv.getBoundingClientRect();
+      const x = (e.clientX - r.left) * (cv.width / r.width);
+      const d = lastDraw;
+      const idx = Math.max(0, Math.min(d.pts.length - 1, Math.floor((x - d.pad.l) / d.bw)));
+      const pt = d.pts[idx];
+      drawHist(lastDraw.frame, idx);
+      hoverBox.textContent = `bin ${pt.from}–${pt.to} · ${pt.peak}`
+        + (d.cmPerBin > 0 ? ` · ${((pt.from + pt.to) / 2 * d.cmPerBin / 100).toFixed(2)} m` : "");
+    });
+    cv.addEventListener("mouseleave", () => { if (lastDraw) drawHist(lastDraw.frame, -1); });
+    return true;
+  }
+
+  function drawHist(frame, hoverIdx = -1) {
+    if (!frame || !ensureCanvas() || !ctx) return;
+    const h = frame.hist;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = plotEl.clientWidth || 640, H = 340;
+    cv.width = W * dpr; cv.height = H * dpr;
+    cv.style.width = W + "px"; cv.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const pad = { l: 42, r: 10, t: 18, b: 28 };
+    if (!h || !h.length) {
+      ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
+      ctx.fillText("这一发没有直方图：点「抓一次直方图」，再按一次 SHOT", pad.l, H / 2);
+      lastDraw = null; return;
+    }
+    const ds = frame.histKind === "ds";
+    const pts = ds ? Array.from(h, (v, i) => ({ from: i * 12, to: i * 12 + 11, peak: v }))
+                   : previewMaxBuckets(h);
+    const bpcm = ds && frame.distCm > 0 && frame.peakBin > 0 ? frame.peakBin / frame.distCm : 0;
+    const cmPerBin = bpcm;
+    const winCm = bpcm > 0 ? (pts.length * 12) / bpcm : 0;
+    const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
+    const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
+    const bw = plotW / pts.length;
+    const X = (i) => pad.l + i * bw;
+    const Y = (v) => pad.t + plotH - (v / top) * plotH;
+    /* 网格 + Y 轴刻度 */
+    ctx.strokeStyle = "#e8eef5"; ctx.fillStyle = "#8ea1b5"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
+    for (let g = 0; g <= 4; g++) {
+      const v = (top / 4) * g, y = Y(v);
+      ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+      ctx.fillText(String(Math.round(v)), 6, y + 3);
+    }
+    /* 柱 */
+    const grad = ctx.createLinearGradient(0, pad.t, 0, H - pad.b);
+    grad.addColorStop(0, "rgba(59,101,200,.95)");
+    grad.addColorStop(1, "rgba(59,101,200,.35)");
+    let hi = 0; pts.forEach((p, i) => { if (p.peak > pts[hi].peak) hi = i; });
+    pts.forEach((p, i) => {
+      const y = Y(p.peak);
+      ctx.fillStyle = i === hi ? "rgba(217,83,79,.9)" : grad;
+      ctx.fillRect(X(i) + 0.5, y, Math.max(bw - 1, 0.8), H - pad.b - y);
+    });
+    /* X 轴：标米 */
+    ctx.strokeStyle = "#c9d6e3"; ctx.beginPath();
+    ctx.moveTo(pad.l, H - pad.b); ctx.lineTo(W - pad.r, H - pad.b); ctx.stroke();
+    ctx.fillStyle = "#8ea1b5";
+    const ticks = 6;
+    for (let g = 0; g <= ticks; g++) {
+      const i = Math.round((pts.length - 1) * g / ticks);
+      const x = X(i);
+      ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
+      const label = cmPerBin > 0 ? ((pts[i].from * cmPerBin) / 100).toFixed(1) + "m" : `#${pts[i].from}`;
+      ctx.fillText(label, Math.min(x - 10, W - pad.r - 26), H - pad.b + 17);
+    }
+    /* 峰标线 */
+    const px = X(hi) + bw / 2;
+    ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
+    ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(217,83,79,.92)";
+    const label = cmPerBin > 0 ? `${((pts[hi].from + pts[hi].to) / 2 * cmPerBin / 100).toFixed(2)} m` : `bin ${pts[hi].from}`;
+    ctx.fillText(label, Math.min(px + 4, W - pad.r - 46), pad.t + 10);
+    /* 悬停十字线 */
+    if (hoverIdx >= 0 && hoverIdx < pts.length) {
+      const hx = X(hoverIdx) + bw / 2;
+      ctx.strokeStyle = "rgba(60,80,100,.45)"; ctx.beginPath();
+      ctx.moveTo(hx, pad.t); ctx.lineTo(hx, H - pad.b); ctx.stroke();
+    }
+    lastDraw = { frame, pts, bw, pad, cmPerBin };
+  }
+
   function render() {
     if (box.closest?.('[hidden]') || box.getClientRects?.().length === 0 || document.hidden) return;
     const st = tunnel.state;
@@ -142,43 +242,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
 
-    if (plotEl) {
-      const hf = frames.find((f) => f.frameNo === picked) || frames.find((f) => f.hist && f.hist.length) || last;
-      const h = hf?.hist;
-      if (!h || !h.length) {
-        plotEl.innerHTML = `<p class="hint">${frames.some((f) => f.hist && f.hist.length) ? `第 ${hf?.frameNo ?? "?"} 发没有直方图（这一发没抓到）。` : `还没收到过任何直方图：点「抓一次直方图」，再按一次 SHOT；日志里应出现 [HIST] req / [HIST] sent。`}</p>`;
-      } else {
-        const ds = hf.histKind === "ds";
-        /* 用同批的 peakBin / distCm 反算 cm/bin，再把 30 m 标尺画出来 */
-        const bpcm = ds && hf.distCm > 0 && hf.peakBin > 0 ? hf.peakBin / hf.distCm : 0;
-        const winCm = bpcm > 0 ? Math.round((128 * 12) / bpcm) : 0;
-        const m30 = bpcm > 0 ? (3000 * bpcm) / (128 * 12) * 100 : 0;
-        const pts = ds ? Array.from(h, (v, i) => ({ from: i * 48, to: i * 48 + 47, peak: v }))
-                       : previewMaxBuckets(h);
-        const top = Math.max(1, ...pts.map((p) => p.peak));
-        let hi = 0;
-        pts.forEach((p, i) => { if (p.peak > pts[hi].peak) hi = i; });
-        const bw = 100 / pts.length;
-        const bars = pts.map((p, i) => {
-          const hh = Math.max(1, (p.peak / top) * 88);
-          return `<rect x="${(i * bw).toFixed(3)}%" y="${(96 - hh).toFixed(2)}%" width="${Math.max(bw * 0.86, 0.2).toFixed(3)}%" height="${hh.toFixed(2)}%"`
-            + ` fill="${i === hi ? "#d9534f" : "#3b65c8"}"><title>${ds ? `bin ${p.from}–${p.to}` : `字节 ${p.from}–${p.to - 1}`}：${p.peak}</title></rect>`;
-        }).join("");
-        const grid = [0, 25, 50, 75, 100].map((v) =>
-          `<line x1="0" y1="${96 - v * 0.88}%" x2="100%" y2="${96 - v * 0.88}%" stroke="#e6e6e6" stroke-width="0.4"/>`).join("");
-        plotEl.innerHTML =
-          `<div class="histHead"><b>第 ${hf.frameNo} 发</b> · ${stageName(hf.histStage ?? 0)} 第 ${hf.histBatch ?? 0} 批 · `
-          + (ds ? `抽点直方图 ${pts.length} 点（每点=48 bin 峰值）` : `局部原始 ${hf.histLen} B`)
-          + ` · 峰值 ${top}${ds ? ` @ bin ${pts[hi].from}–${pts[hi].to}` : ""}</div>`
-          + `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:320px;background:#fff">${grid}${bars}`
-          + `<line x1="0" y1="96%" x2="100%" y2="96%" stroke="#999" stroke-width="0.5"/>`
-          + (m30 > 0 && m30 < 100 ? `<line x1="${m30.toFixed(2)}%" y1="6%" x2="${m30.toFixed(2)}%" y2="96%" stroke="#e67e22" stroke-width="0.6" stroke-dasharray="2 2"/>` : "")
-          + `</svg>`
-          + `<div class="meta">峰 bin ${hf.peakBin ?? "—"} · 距离 ${cm(hf.distCm)} · 窗口 ${winCm > 0 ? (winCm / 100).toFixed(1) + " m" : "未标定"}</div>`
-          + `<div class="histAxis"><span>0 m</span><span>${winCm > 0 ? `${(winCm / 100).toFixed(1)} m（窗口）` : "窗口右端"}</span></div>`
-          + (m30 > 0 && m30 < 100 ? `<div class="hint">橙线 = 30 m</div>` : "");
-      }
-    }
+    if (plotEl) drawHist(frames.find((f) => f.frameNo === picked) || frames.find((f) => f.hist && f.hist.length) || last);
   }
 
   if (tableEl && typeof tableEl.addEventListener === "function") tableEl.addEventListener("click", (e) => {
