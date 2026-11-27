@@ -137,6 +137,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         plotEl.innerHTML = `<p class="hint">${last ? `第 ${last.frameNo} 发还没有直方图，点「抓一次直方图」再按一次 SHOT。` : ""}</p>`;
       } else {
         const ds = last.histKind === "ds";
+        /* 用同批的 peakBin / distCm 反算 cm/bin，再把 30 m 标尺画出来 */
+        const bpcm = ds && last.distCm > 0 && last.peakBin > 0 ? last.peakBin / last.distCm : 0;
+        const winCm = bpcm > 0 ? Math.round((128 * 12) / bpcm) : 0;
+        const m30 = bpcm > 0 ? (3000 * bpcm) / (128 * 12) * 100 : 0;
         const pts = ds ? Array.from(h, (v, i) => ({ from: i * 48, to: i * 48 + 47, peak: v }))
                        : previewMaxBuckets(h);
         const top = Math.max(1, ...pts.map((p) => p.peak));
@@ -155,7 +159,11 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           + (ds ? `抽点直方图 ${pts.length} 点（每点=48 bin 峰值）` : `局部原始 ${last.histLen} B`)
           + ` · 峰值 ${top}${ds ? ` @ bin ${pts[hi].from}–${pts[hi].to}` : ""}</div>`
           + `<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="width:100%;height:220px;background:#fff">${grid}${bars}`
-          + `<line x1="0" y1="96%" x2="100%" y2="96%" stroke="#999" stroke-width="0.5"/></svg>`;
+          + `<line x1="0" y1="96%" x2="100%" y2="96%" stroke="#999" stroke-width="0.5"/>`
+          + (m30 > 0 && m30 < 100 ? `<line x1="${m30.toFixed(2)}%" y1="6%" x2="${m30.toFixed(2)}%" y2="96%" stroke="#e67e22" stroke-width="0.6" stroke-dasharray="2 2"/>` : "")
+          + `</svg>`
+          + `<div class="histAxis"><span>0 m</span><span>${winCm > 0 ? `${(winCm / 100).toFixed(1)} m（窗口）` : "窗口右端"}</span></div>`
+          + (m30 > 0 && m30 < 100 ? `<div class="hint">橙线 = 30 m</div>` : "");
       }
     }
   }

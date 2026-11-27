@@ -136,9 +136,15 @@ export function createTunnel() {
       case T.HIST_DS: {
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
-        g.hist = p.slice(4);
-        g.histLen = p.length - 4;
         g.histStage = p[2]; g.histBatch = p[3];
+        if (p.length >= 8 + 8) {              /* 近距版：多带 peakBin / distCm 用于标定 */
+          g.peakBin = p[4] | (p[5] << 8);
+          g.distCm = p[6] | (p[7] << 8);
+          g.hist = p.slice(8);
+        } else {
+          g.hist = p.slice(4);
+        }
+        g.histLen = g.hist.length;
         g.histKind = "ds";
         updates.data++;
         break;
