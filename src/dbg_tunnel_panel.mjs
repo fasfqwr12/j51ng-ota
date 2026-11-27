@@ -146,7 +146,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const hf = frames.find((f) => f.frameNo === picked) || frames.find((f) => f.hist && f.hist.length) || last;
       const h = hf?.hist;
       if (!h || !h.length) {
-        plotEl.innerHTML = `<p class="hint">${last ? `还没有直方图：点「抓一次直方图」，再按一次 SHOT。` : ""}</p>`;
+        plotEl.innerHTML = `<p class="hint">${frames.some((f) => f.hist && f.hist.length) ? `第 ${hf?.frameNo ?? "?"} 发没有直方图（这一发没抓到）。` : `还没收到过任何直方图：点「抓一次直方图」，再按一次 SHOT；日志里应出现 [HIST] req / [HIST] sent。`}</p>`;
       } else {
         const ds = hf.histKind === "ds";
         /* 用同批的 peakBin / distCm 反算 cm/bin，再把 30 m 标尺画出来 */
