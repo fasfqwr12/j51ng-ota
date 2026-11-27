@@ -205,6 +205,7 @@ export function createTunnel() {
           engy: view.getUint16(22, true), snr: view.getUint16(24, true),
           vldMv: view.getUint16(26, true),
           raw, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
+          sum: points.reduce((a, q) => a + q.val, 0),
         });
         trim();
         updates.data++;

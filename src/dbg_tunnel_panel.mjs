@@ -86,13 +86,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const hex = (arr) => Array.from(arr, (v) => (v & 0xff).toString(16).padStart(2, "0")).join("");
     const rows = [[
       "frame", "batch", "phase", "resolution", "start_delay", "tdc_cm_per_code", "shots", "added_shots",
-      "valid", "dist_m", "engy", "snr", "vld_mv", "peak_bin", "peak_val", "peak_m", "points", "hist_hex",
+      "valid", "dist_m", "engy", "snr", "vld_mv", "sum", "peak_bin", "peak_val", "peak_m", "points", "hist_hex",
     ].join(",")];
     for (const v of views) {
       rows.push([
         v.frameNo, v.batch, v.phase, v.res, v.startDelay, v.tdcCm, v.shots, v.addedShots,
         v.valid, v.distCm ? (v.distCm / 100).toFixed(2) : "", v.engy, v.snr, v.vldMv,
-        v.peakBin, v.peakVal, v.peakM.toFixed(2), v.points.length, hex(v.raw || []),
+        v.sum, v.peakBin, v.peakVal, v.peakM.toFixed(2), v.points.length, hex(v.raw || []),
       ].join(","));
     }
     const a2 = document.createElement("a");
@@ -144,7 +144,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
         out.push({ frameNo: f.frameNo, batch: f.histBatch ?? 0, phase: 0, res: f.histRes ?? 0,
           startDelay: 0, tdcCm: 0, shots: 0, addedShots: 0, valid: 0, distCm: 0, engy: 0,
-          snr: 0, vldMv: 0, raw: f.hist, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m });
+          snr: 0, vldMv: 0, raw: f.hist, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
+          sum: points.reduce((a, q) => a + q.val, 0) });
       }
     }
     return out.sort((a, b) => (a.frameNo - b.frameNo) || (a.batch - b.batch));
@@ -345,7 +346,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         rows.push(`<div class="tunRow${keyOf(v) === picked ? " sel" : ""}" data-key="${keyOf(v)}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${keyOf(v) === picked ? "background:#eef3ff;font-weight:600" : ""}">`
           + `<b>#${v.frameNo}</b> B${v.batch} ${dist} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
           + ` <span style="color:#3b65c8">峰${v.peakVal}</span>`
-          + ` <span style="color:#999">${v.shots}发</span></div>`);
+          + ` <span style="color:#999">${v.shots}发</span>`
+          + ` <span style="color:${v.sum >= 100 ? "#2e7d32" : "#c0392b"}">Σ${v.sum}</span></div>`);
       }
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
