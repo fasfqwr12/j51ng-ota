@@ -182,7 +182,9 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           if (!seg) continue;
           for (let i = 0; i < seg.length; i++) {
             const bin = s * 128 + i;
-            points.push({ bin, val: seg[i], m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 });
+            /* 固件做过开方压缩（×1.583），这里平方还原成计数 */
+            const val = Math.round(Math.pow(seg[i] * 0.6318, 2));
+            points.push({ bin, val, m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 });
           }
         }
         const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
@@ -192,7 +194,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
           sum: points.reduce((a, q) => a + q.val, 0) });
       }
-      if (f.hist && f.hist.length && f.histPpb) {
+      if (f.hist && f.hist.length && f.histPpb > 1) {
         /* 全图抽点：0~10.6 m 一条连续曲线（每点 histPpb 个 bin）。 */
         const ppb = f.histPpb, res = f.histRes || 0, tdc = f.histTdc || 0.0416378, sd = f.histSd || 0;
         const scale = f.histScale ? f.histScale / 255 : 1;
@@ -413,7 +415,9 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
 
     if (!changed("data")) return;
-    const views = collectViews().reverse();
+    const allViews = collectViews().reverse();
+    /* 列表只保留「全图 0~32 m」一种行，其余（批次窗口/抽点图）只在导出里 */
+    const views = allViews.filter((v) => v.ds);
     if (!picked && views.length) picked = keyOf(views[0]);
     if (tableEl) {
       const rows = [];
@@ -426,14 +430,14 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           + ` <span style="color:#999">${v.shots}发</span>`
           + ` <span style="color:${v.sum >= 100 ? "#2e7d32" : "#c0392b"}">Σ${v.sum}</span>`
           + (v.ds ? "" : ` <span style="color:#8e6bbf">E${v.engy}</span> <span style="color:#c26a00">S${v.snr}</span>`)
-          + (v.ds ? ` <span style="color:#1565c0">全图${v.points.length}点</span>` : "") + `</div>`);
+          + ` <span style="color:#1565c0">全图 ${v.points.length} 点 · ${v.res === 0 ? "4.16 cm/格" : "?"}</span>` + `</div>`);
       }
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
 
     let view = views.find((v) => keyOf(v) === picked);
     if (!view) view = views[0];
-    if (!view) view = collectViews()[0];
+    if (!view) view = allViews[0];
     if (plotEl && view) { drawTrend(view); drawFigure(view); }
   }
 
