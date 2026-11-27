@@ -157,10 +157,21 @@ export function createTunnel() {
         break;
       }
       case T.HIST_DS: {
-        if (plen !== 140 && plen !== 132 && plen !== 136) break;
+        if (plen !== 144 && plen !== 140 && plen !== 132 && plen !== 136) break;
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
-        if (plen === 140) {
+        if (plen === 144) {
+          /* 新版：12 B 头 + 4 B 满量程 + 128 个 8 位缩放点（真实值 = 点 × 满量程 / 255）。 */
+          g.histPpb = p[2] || 1;
+          g.histBatch = p[3];
+          g.histPeak = p[4] | (p[5] << 8);
+          g.histDist = p[6] | (p[7] << 8);
+          g.histRes = p[8];
+          g.histTdc = (p[9] | (p[10] << 8)) / 100;
+          g.histSd = p[11];
+          g.histScale = (p[12] | (p[13] << 8) | (p[14] << 16) | (p[15] << 24)) >>> 0;
+          g.hist = p.slice(16);
+        } else if (plen === 140) {
           /* 新版：每点 bin 数、分辨率、tdc、起始延时都带上，米轴可直接算。 */
           g.histPpb = p[2] || 1;
           g.histBatch = p[3];

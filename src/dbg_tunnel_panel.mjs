@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=18";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=19";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -176,8 +176,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       if (f.hist && f.hist.length && f.histPpb) {
         /* 全图抽点：0~10.6 m 一条连续曲线（每点 histPpb 个 bin）。 */
         const ppb = f.histPpb, res = f.histRes || 0, tdc = f.histTdc || 0.0416378, sd = f.histSd || 0;
-        const points = Array.from(f.hist, (val, i) => {
+        const scale = f.histScale ? f.histScale / 255 : 1;
+        const points = Array.from(f.hist, (raw, i) => {
           const bin = i * ppb;
+          const val = f.histScale ? Math.round(raw * scale) : raw;
           return { bin, val, m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 };
         });
         const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
