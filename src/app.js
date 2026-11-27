@@ -1704,8 +1704,18 @@ window.__J51NG = {
   async send(cmd, body){
     if(!(server && chW)) throw new Error("未连接设备");
     const f = body instanceof Uint8Array ? body : appFrame(cmd, null);
-    if(chW.writeValueWithoutResponse) await chW.writeValueWithoutResponse(f);
-    else await chW.writeValue(f);
+    /* 有的机型"无响应写"不回调，界面就会永远停在"正在发送"：
+     * 写入加 1.2 s 超时，超时改走带响应写；两者都失败才报错。 */
+    const once = (pr) => Promise.race([pr,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("蓝牙写入 1.2 s 无响应")), 1200))]);
+    try {
+      if(chW.writeValueWithoutResponse) await once(chW.writeValueWithoutResponse(f));
+      else await once(chW.writeValue(f));
+    } catch(e) {
+      if(!(server && chW)) throw new Error("未连接设备");
+      try { await once(chW.writeValueWithResponse ? chW.writeValueWithResponse(f) : chW.writeValue(f)); }
+      catch(e2) { throw new Error(`${e.message}；改带响应写仍失败：${e2.message}`); }
+    }
   },
 
   /** 订阅应用帧：cb(cmd, payload) */
