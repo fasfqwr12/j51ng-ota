@@ -296,3 +296,47 @@ test("面板在还没有任何一帧时也能渲染，不会因空帧抛异常",
     assert.equal(typeof status.textContent, "string");
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldI; }
 });
+
+test("面板只画收齐六段的 0–30 m 图，不回退到 128 点或局部图", async () => {
+  const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
+  const labels = [];
+  const ctx = new Proxy({ fillText: (s) => labels.push(String(s)), createLinearGradient: () => ({ addColorStop() {} }) }, {
+    get: (target, key) => target[key] ?? (() => {}),
+  });
+  const mk = () => ({ style: {}, textContent: "", innerHTML: "", appendChild() {}, addEventListener() {},
+    getContext: () => ctx, closest: () => null, getClientRects: () => [1], contains: () => true });
+  const els = new Map();
+  const oldDoc = globalThis.document, oldI = globalThis.setInterval, oldWin = globalThis.window;
+  globalThis.document = { hidden: false, createElement: mk, getElementById(id) {
+    if (!els.has(id)) els.set(id, mk()); return els.get(id);
+  } };
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.setInterval = () => 0;
+  try {
+    const tun = createTunnel();
+    const { render, collectViews } = bindTunnelPanel(tun, async () => {});
+    function ds(no, ppb, seg) {
+      const p = new Uint8Array(144);
+      p.set([no, 0, ppb, seg, 0, 0, 0, 0, 0, 0xa0, 1, 0]);
+      p.fill(5, 16);
+      tun.push(makeFrame(T.HIST_DS, 1, seg, p));
+    }
+    ds(7, 6, 0);
+    for (const seg of [5, 0, 1, 1, 3, 4]) ds(7, 1, seg);
+    render();
+    const table = els.get("bdTunTable");
+    assert.doesNotMatch(table.innerHTML, /tunRow/);
+    assert.match(table.innerHTML, /收齐 6 段/);
+    ds(7, 1, 2);
+    ds(8, 6, 0);
+    render();
+    assert.equal((table.innerHTML.match(/tunRow/g) || []).length, 1);
+    assert.match(table.innerHTML, /#7.*全图 0–30 m/);
+    assert.doesNotMatch(table.innerHTML, /#8|B0|B1/);
+    assert.ok(labels.includes("0") && labels.includes("30"));
+    assert.equal(collectViews().find(v => v.full30).raw.length, 768);
+    tun.frames.clear(); tun.updates.data++;
+    render();
+    assert.match(labels.at(-1), /等待完整全图/);
+  } finally { globalThis.document = oldDoc; globalThis.setInterval = oldI; globalThis.window = oldWin; }
+});

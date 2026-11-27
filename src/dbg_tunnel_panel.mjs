@@ -167,17 +167,21 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     plotEl.style.cssText = "flex:1 1 auto;min-width:0";
   }
   let picked = "";                  /* "帧号:批号"，默认跟最新一批 */
-  const keyOf = (v) => `${v.frameNo}:${v.batch}`;
+  const keyOf = (v) => String(v.frameNo);
+  const fullViews = () => collectViews().filter((v) => v.full30);
 
   /* 左栏一行 = 一个批次的整图；旧版 161 B 单图也兼容成一条 */
   function collectViews() {
     const out = [];
     for (const f of tunnel.state.frames.values()) {
-      if (f.histSegs && f.histSegs.length) {
+      const complete = f.histRes === 0 && f.histSd === 0 && Number.isFinite(f.histTdc) &&
+        f.histTdc > 0 && 767 * f.histTdc / 100 >= MAX_M &&
+        Array.from({ length: 6 }, (_, i) => f.histSegs?.[i]?.length === 128).every(Boolean);
+      if (complete) {
         /* 逐格原图：0~32 m，每格 4.16 cm（RES0），128 格一帧拼起来 */
         const res = f.histRes || 0, tdc = f.histTdc || 0.0416378, sd = f.histSd || 0;
         const points = [];
-        for (let s = 0; s < f.histSegs.length; s++) {
+        for (let s = 0; s < 6; s++) {
           const seg = f.histSegs[s];
           if (!seg) continue;
           for (let i = 0; i < seg.length; i++) {
@@ -187,10 +191,12 @@ export function bindTunnelPanel(tunnel, sendFrame) {
             points.push({ bin, val, m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 });
           }
         }
-        const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
-        out.push({ frameNo: f.frameNo, batch: 0, ds: true, phase: 0, res,
+        const raw = new Uint8Array(768);
+        for (let s = 0; s < 6; s++) raw.set(f.histSegs[s], s * 128);
+        const peak = points.filter((q) => q.m <= MAX_M).reduce((a, b) => (b.val > a.val ? b : a), points[0]);
+        out.push({ frameNo: f.frameNo, batch: 0, ds: true, full30: true, phase: 0, res,
           startDelay: sd, tdcCm: tdc, shots: 0, addedShots: 0, valid: f.histDist ? 1 : 0,
-          distCm: f.histDist || 0, engy: 0, snr: 0, vldMv: 0, raw: f.hist, points,
+          distCm: f.histDist || 0, engy: 0, snr: 0, vldMv: 0, raw, points,
           peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
           sum: points.reduce((a, q) => a + q.val, 0) });
       }
@@ -258,50 +264,6 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     return true;
   }
 
-  /* 同一发各批的趋势：横轴批号，红=峰值，蓝=总能量 */
-  let accCv = null, accCtx = null;
-  function drawTrend(view) {
-    const series = [...(tunnel.state.frames.get(view.frameNo)?.batches || [])].sort((a, b) => a.batch - b.batch);
-    if (!plotEl) return;
-    if (!accCv) {
-      accCv = document.createElement("canvas");
-      accCv.style.cssText = "width:100%;height:150px;display:block;margin-bottom:8px;background:#fff;border:1px solid #e8eef5;border-radius:6px";
-      if (typeof plotEl.insertBefore === "function") plotEl.insertBefore(accCv, plotEl.firstChild);
-      else if (typeof plotEl.appendChild === "function") plotEl.appendChild(accCv);
-      else return;
-      accCtx = accCv.getContext && accCv.getContext("2d");
-    }
-    if (!accCtx) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const W = plotEl.clientWidth || 640, H = 150;
-    if (accCv.width !== Math.round(W * dpr)) accCv.width = Math.round(W * dpr);
-    if (accCv.height !== Math.round(H * dpr)) accCv.height = Math.round(H * dpr);
-    accCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    accCtx.clearRect(0, 0, W, H);
-    const pad = { l: 46, r: 10, t: 14, b: 20 };
-    if (series.length < 2) {
-      accCtx.fillStyle = "#8ea1b5"; accCtx.font = "12px sans-serif";
-      accCtx.fillText(series.length ? "本帧只有 1 批" : "还没有批次数据：点「开始抓图」，再长按一次 SHOT", pad.l, H / 2);
-      return;
-    }
-    const n = series.length, plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
-    const mxP = Math.max(1, ...series.map((s) => s.peakVal));
-    const mxE = Math.max(1, ...series.map((s) => s.engy));
-    const X = (i) => pad.l + (i * plotW) / (n - 1);
-    const line = (get, mx, color) => {
-      accCtx.beginPath(); accCtx.strokeStyle = color; accCtx.lineWidth = 1.6;
-      series.forEach((s, i) => { const y = pad.t + plotH - (get(s) / mx) * plotH; i ? accCtx.lineTo(X(i), y) : accCtx.moveTo(X(i), y); });
-      accCtx.stroke();
-      series.forEach((s, i) => { const y = pad.t + plotH - (get(s) / mx) * plotH; accCtx.fillStyle = color; accCtx.fillRect(X(i) - 1.5, y - 1.5, 3, 3); });
-    };
-    accCtx.strokeStyle = "#e8eef5";
-    for (let g = 0; g <= 3; g++) { const y = pad.t + (plotH / 3) * g; accCtx.beginPath(); accCtx.moveTo(pad.l, y); accCtx.lineTo(W - pad.r, y); accCtx.stroke(); }
-    line((s) => s.engy, mxE, "rgba(59,101,200,.85)");
-    line((s) => s.peakVal, mxP, "rgba(217,83,79,.95)");
-    accCtx.fillStyle = "#8ea1b5"; accCtx.font = "11px sans-serif";
-    accCtx.fillText(`#${view.frameNo} · ${n} 批 · 峰(红)≤${mxP} · 能量(蓝)≤${mxE}`, pad.l, H - 6);
-  }
-
   function drawFigure(view, hoverIdx = -1) {
     if (!ensureCanvas() || !ctx) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -313,25 +275,22 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const pad = { l: 46, r: 10, t: 18, b: 28 };
-    const all = view?.points;
-    const pts0 = all && all.length ? (all.filter((q) => q.m <= MAX_M).length ? all.filter((q) => q.m <= MAX_M) : all) : all;
+    const pts0 = view?.points.filter((q) => q.m <= MAX_M);
     if (!pts0 || !pts0.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
-      ctx.fillText("没有已收齐的图：点「开始抓图」，再长按 SHOT", pad.l, H / 2);
+      ctx.fillText("等待完整全图（6 段），不显示局部图", pad.l, H / 2);
       hoverBox.textContent = ""; lastDraw = null; return;
     }
     const pts = pts0.map((q) => ({ from: q.m, peak: q.val, bin: q.bin }));
     if (hoverIdx < 0) {
       const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
-      hoverBox.textContent = `帧 #${view.frameNo} · 第 ${view.batch} 批 · 阶段 ${view.phase} · RES${view.res}`
-        + ` · 峰 bin${view.peakBin}(${view.peakM.toFixed(2)} m)=${view.peakVal} · 芯片判距 ${dist}`
-        + (view.ds ? " · 全图抽点（无 engy/snr）" : ` · 发数 ${view.shots} · 能量 ${view.engy} · SNR ${view.snr}`)
-        + ` · 只画 ≤${MAX_M} m`;
+      hoverBox.textContent = `帧 #${view.frameNo} · 0–30 m · ${pts.length} 格 · 计数为压缩近似值 · 芯片判距 ${dist}`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
-    const bw = plotW / pts.length;
-    const X = (i) => pad.l + i * bw;
+    const bw = plotW * view.tdcCm / 100 / MAX_M;
+    const xAt = (m) => pad.l + m / MAX_M * plotW;
+    const X = (i) => xAt(pts[i].from);
     const Y = (v) => pad.t + plotH - (v / top) * plotH;
     ctx.strokeStyle = "#e8eef5"; ctx.fillStyle = "#8ea1b5"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
     for (let g = 0; g <= 4; g++) {
@@ -346,17 +305,17 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     pts.forEach((p, i) => {
       const y = Y(p.peak);
       ctx.fillStyle = i === hi ? "rgba(217,83,79,.9)" : grad;
-      ctx.fillRect(X(i) + 0.5, y, Math.max(bw - 0.5, 0.5), H - pad.b - y);
+      ctx.fillRect(X(i), y, Math.min(bw, xAt(MAX_M) - X(i)), H - pad.b - y);
     });
     ctx.strokeStyle = "#c9d6e3"; ctx.beginPath();
     ctx.moveTo(pad.l, H - pad.b); ctx.lineTo(W - pad.r, H - pad.b); ctx.stroke();
     ctx.fillStyle = "#8ea1b5";
     const ticks = 10;
     for (let g = 0; g <= ticks; g++) {
-      const i = Math.round((pts.length - 1) * g / ticks);
-      const x = X(i);
+      const m = MAX_M * g / ticks;
+      const x = xAt(m);
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
-      ctx.fillText(pts[i].from.toFixed(1), Math.min(x - 8, W - pad.r - 24), H - pad.b + 17);
+      ctx.fillText(String(m), Math.min(x - 4, W - pad.r - 12), H - pad.b + 17);
     }
     const px = X(hi) + bw / 2;
     ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
@@ -415,51 +374,28 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
 
     if (!changed("data")) return;
-    const allViews = collectViews().reverse();
-    /* 列表只保留「全图 0~32 m」一种行，其余（批次窗口/抽点图）只在导出里 */
-    const views = allViews.filter((v) => v.ds);
-    if (!picked && views.length) picked = keyOf(views[0]);
+    const views = fullViews().reverse();
+    if (autoFollow || !views.some((v) => keyOf(v) === picked)) picked = views[0] ? keyOf(views[0]) : "";
     if (tableEl) {
-      const rows = [];
-      for (const v of views.slice(0, 80)) {
-        const ok = !!v.distCm;
-        const dist = v.distCm ? `${(v.distCm / 100).toFixed(2)} m` : "—";
-        rows.push(`<div class="tunRow${keyOf(v) === picked ? " sel" : ""}" data-key="${keyOf(v)}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${keyOf(v) === picked ? "background:#eef3ff;font-weight:600" : ""}">`
-          + `<b>#${v.frameNo}</b> B${v.batch} ${dist} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
-          + ` <span style="color:#3b65c8">峰${v.peakVal}</span>`
-          + ` <span style="color:#999">${v.shots}发</span>`
-          + ` <span style="color:${v.sum >= 100 ? "#2e7d32" : "#c0392b"}">Σ${v.sum}</span>`
-          + (v.ds ? "" : ` <span style="color:#8e6bbf">E${v.engy}</span> <span style="color:#c26a00">S${v.snr}</span>`)
-          + ` <span style="color:#1565c0">全图 ${v.points.length} 点 · ${v.res === 0 ? "4.16 cm/格" : "?"}</span>` + `</div>`);
-      }
-      tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
+      tableEl.innerHTML = views.map((v) => {
+        const selected = keyOf(v) === picked;
+        const dist = v.distCm ? `${(v.distCm / 100).toFixed(2)} m` : "未判距";
+        return `<div class="tunRow${selected ? " sel" : ""}" data-key="${keyOf(v)}" style="cursor:pointer;padding:3px 6px;${selected ? "background:#eef3ff;font-weight:600" : ""}"><b>#${v.frameNo}</b> · 全图 0–30 m · ${dist}</div>`;
+      }).join("") || `<p class="hint">还没有完整全图：需要同一帧收齐 6 段。</p>`;
     }
-
-    let view = views.find((v) => keyOf(v) === picked);
-    if (!view) view = views[0];
-    if (!view) view = allViews[0];
-    if (plotEl && view) { drawTrend(view); drawFigure(view); }
+    if (plotEl) drawFigure(views.find((v) => keyOf(v) === picked));
   }
 
-  if (tableEl && typeof tableEl.addEventListener === "function") tableEl.addEventListener("click", (e) => {
+  let autoFollow = true;
+  tableEl?.addEventListener?.("click", (e) => {
     const row = e.target.closest?.(".tunRow");
     if (!row) return;
+    autoFollow = false;
     picked = row.dataset.key || "";
     seen.data = -1;
     render();
   });
-  /* 用户没手动选时，自动跟最新一批；手动选过就钉住不动 */
-  let autoFollow = true;
-  if (tableEl && typeof tableEl.addEventListener === "function") tableEl.addEventListener("click", () => { autoFollow = false; });
-  setInterval(() => {
-    if (!autoFollow) { render(); return; }
-    const views = collectViews();
-    if (views.length) {
-      const k = keyOf(views[views.length - 1]);
-      if (k !== picked) { picked = k; seen.data = -1; }
-    }
-    render();
-  }, 400);
+  setInterval(render, 400);
   render();
   return { render, collectViews };
 }
