@@ -170,6 +170,13 @@ export function createTunnel() {
           g.histTdc = (p[9] | (p[10] << 8)) / 100;
           g.histSd = p[11];
           g.histScale = (p[12] | (p[13] << 8) | (p[14] << 16) | (p[15] << 24)) >>> 0;
+          if (g.histPpb === 1) {
+            /* 逐格原图：按段拼，seg 段覆盖 bin [seg*128, seg*128+128) */
+            if (!g.histSegs) g.histSegs = [];
+            g.histSegs[g.histBatch] = p.slice(16);
+            g.histSegMax = g.histSegMax || [];
+            g.histSegMax[g.histBatch] = g.histScale;
+          }
           g.hist = p.slice(16);
         } else if (plen === 140) {
           /* 新版：每点 bin 数、分辨率、tdc、起始延时都带上，米轴可直接算。 */

@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=19";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=20";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -173,6 +173,25 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   function collectViews() {
     const out = [];
     for (const f of tunnel.state.frames.values()) {
+      if (f.histSegs && f.histSegs.length) {
+        /* 逐格原图：0~32 m，每格 4.16 cm（RES0），128 格一帧拼起来 */
+        const res = f.histRes || 0, tdc = f.histTdc || 0.0416378, sd = f.histSd || 0;
+        const points = [];
+        for (let s = 0; s < f.histSegs.length; s++) {
+          const seg = f.histSegs[s];
+          if (!seg) continue;
+          for (let i = 0; i < seg.length; i++) {
+            const bin = s * 128 + i;
+            points.push({ bin, val: seg[i], m: ((bin * Math.pow(2, res)) + sd * 32) * tdc / 100 });
+          }
+        }
+        const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
+        out.push({ frameNo: f.frameNo, batch: 0, ds: true, phase: 0, res,
+          startDelay: sd, tdcCm: tdc, shots: 0, addedShots: 0, valid: f.histDist ? 1 : 0,
+          distCm: f.histDist || 0, engy: 0, snr: 0, vldMv: 0, raw: f.hist, points,
+          peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
+          sum: points.reduce((a, q) => a + q.val, 0) });
+      }
       if (f.hist && f.hist.length && f.histPpb) {
         /* 全图抽点：0~10.6 m 一条连续曲线（每点 histPpb 个 bin）。 */
         const ppb = f.histPpb, res = f.histRes || 0, tdc = f.histTdc || 0.0416378, sd = f.histSd || 0;
