@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, histCommand, classify, MF } from "./dbg_tunnel.mjs";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, RAW161_CAP, MF } from "./dbg_tunnel.mjs?v=4";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -22,11 +22,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
   let session = 0;
   let busy = false, deadline = 0, feedback = "";
+  let requestId = 0, capture = null;
 
   function updateButtons() {
     const active = tunnel.state.active && tunnel.state.session === session;
     if (openBtn) openBtn.disabled = busy || !!deadline || active;
     if (closeBtn) closeBtn.disabled = busy || !!deadline || !active;
+    if (histBtn) histBtn.disabled = busy || !!deadline || !active || !!capture || !(tunnel.state.caps & RAW161_CAP);
   }
 
   async function command(open) {
@@ -37,6 +39,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       session = (Math.random() * 0xffff) | 1;
     } else if (!tunnel.state.active || tunnel.state.session !== session) return;
     busy = true;
+    capture = null;
     feedback = open ? "正在发送 OPEN…" : "正在发送 CLOSE…";
     render();
     try {
@@ -58,11 +61,18 @@ export function bindTunnelPanel(tunnel, sendFrame) {
 
   openBtn?.addEventListener("click", () => command(true));
   closeBtn?.addEventListener("click", () => command(false));
-  histBtn?.addEventListener("click", () => {
-    if (!tunnel.state.active) { feedback = "先进入调试再抓直方图"; render(); return; }
-    sendFrame(DBG_TUN_APP, histCommand(session, 0, 0, 0))
-      .then(() => { feedback = "已请求直方图，等这一发收尾"; render(); })
-      .catch((e) => { feedback = `抓图失败：${e.message}`; render(); });
+  histBtn?.addEventListener("click", async () => {
+    if (busy || deadline || capture || !tunnel.state.active || tunnel.state.session !== session || !(tunnel.state.caps & RAW161_CAP)) return;
+    requestId = requestId % 0xffff + 1;
+    const req = capture = { id: requestId, until: Date.now() + 10000, ack: false };
+    feedback = "抓图请求发送中…"; render();
+    try {
+      await sendFrame(DBG_TUN_APP, rawCommand(session, req.id));
+      if (capture === req && !req.ack) feedback = "请求已发，等待主控接单…";
+    } catch (e) {
+      if (capture === req && !req.ack) { capture = null; feedback = `发送抓图请求失败：${e.message}`; }
+    }
+    render();
   });
 
   clearBtn?.addEventListener("click", () => {
@@ -118,39 +128,37 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     cv.addEventListener("mousemove", (e) => {
       if (!lastDraw || !ctx) return;
       const r = cv.getBoundingClientRect();
-      const x = (e.clientX - r.left) * (cv.width / r.width);
+      const x = (e.clientX - r.left) * (lastDraw.width / r.width);
       const d = lastDraw;
       const idx = Math.max(0, Math.min(d.pts.length - 1, Math.floor((x - d.pad.l) / d.bw)));
       const pt = d.pts[idx];
       drawHist(lastDraw.frame, idx);
-      hoverBox.textContent = `bin ${pt.from}–${pt.to} · ${pt.peak}`
-        + (d.cmPerBin > 0 ? ` · ${((pt.from + pt.to) / 2 * d.cmPerBin / 100).toFixed(2)} m` : "");
+      hoverBox.textContent = `${d.axis} ${pt.from} · ${pt.peak}`;
     });
     cv.addEventListener("mouseleave", () => { if (lastDraw) drawHist(lastDraw.frame, -1); });
     return true;
   }
 
   function drawHist(frame, hoverIdx = -1) {
-    if (!frame || !ensureCanvas() || !ctx) return;
-    const h = frame.hist;
+    if (!ensureCanvas() || !ctx) return;
+    const h = frame?.hist;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const W = plotEl.clientWidth || 640, H = 340;
-    cv.width = W * dpr; cv.height = H * dpr;
-    cv.style.width = W + "px"; cv.style.height = H + "px";
+    if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+    if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+    if (hoverIdx < 0 && lastDraw?.frame === frame && lastDraw.width === W && lastDraw.hoverIdx < 0) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const pad = { l: 42, r: 10, t: 18, b: 28 };
     if (!h || !h.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
-      ctx.fillText("这一发没有直方图：点「抓一次直方图」，再按一次 SHOT", pad.l, H / 2);
-      lastDraw = null; return;
+      ctx.fillText("没有已收齐的图：点「抓下一发」，接单后长按 SHOT", pad.l, H / 2);
+      hoverBox.textContent = ""; lastDraw = null; return;
     }
-    const ds = frame.histKind === "ds";
-    const pts = ds ? Array.from(h, (v, i) => ({ from: i * 12, to: i * 12 + 11, peak: v }))
-                   : previewMaxBuckets(h);
-    const bpcm = ds && frame.distCm > 0 && frame.peakBin > 0 ? frame.peakBin / frame.distCm : 0;
-    const cmPerBin = bpcm;
-    const winCm = bpcm > 0 ? (pts.length * 12) / bpcm : 0;
+    const raw = frame.histKind === "raw";
+    const axis = raw ? "字节" : "分组";
+    const pts = Array.from(h, (v, i) => ({ from: i, peak: v }));
+    if (hoverIdx < 0) hoverBox.textContent = raw ? `#${frame.frameNo} · S0 B1 · RES${frame.histRes} · ${h.length} B · 横轴：字节位置` : "旧版抽点图 · 横轴：分组";
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
     const bw = plotW / pts.length;
@@ -171,7 +179,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     pts.forEach((p, i) => {
       const y = Y(p.peak);
       ctx.fillStyle = i === hi ? "rgba(217,83,79,.9)" : grad;
-      ctx.fillRect(X(i) + 0.5, y, Math.max(bw - 1, 0.8), H - pad.b - y);
+      ctx.fillRect(X(i) + 0.5, y, Math.max(bw - 0.5, 0.5), H - pad.b - y);
     });
     /* X 轴：标米 */
     ctx.strokeStyle = "#c9d6e3"; ctx.beginPath();
@@ -182,7 +190,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const i = Math.round((pts.length - 1) * g / ticks);
       const x = X(i);
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
-      const label = cmPerBin > 0 ? ((pts[i].from * cmPerBin) / 100).toFixed(1) + "m" : `#${pts[i].from}`;
+      const label = String(pts[i].from);
       ctx.fillText(label, Math.min(x - 10, W - pad.r - 26), H - pad.b + 17);
     }
     /* 峰标线 */
@@ -190,7 +198,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
     ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "rgba(217,83,79,.92)";
-    const label = cmPerBin > 0 ? `${((pts[hi].from + pts[hi].to) / 2 * cmPerBin / 100).toFixed(2)} m` : `bin ${pts[hi].from}`;
+    const label = `${axis} ${pts[hi].from}`;
     ctx.fillText(label, Math.min(px + 4, W - pad.r - 46), pad.t + 10);
     /* 悬停十字线 */
     if (hoverIdx >= 0 && hoverIdx < pts.length) {
@@ -198,7 +206,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       ctx.strokeStyle = "rgba(60,80,100,.45)"; ctx.beginPath();
       ctx.moveTo(hx, pad.t); ctx.lineTo(hx, H - pad.b); ctx.stroke();
     }
-    lastDraw = { frame, pts, bw, pad, cmPerBin };
+    lastDraw = { frame, pts, bw, pad, axis, width: W, hoverIdx };
   }
 
   function render() {
@@ -215,9 +223,25 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         feedback = closing ? "CLOSE 已发送，但未收到回执" : "OPEN 已发送，但未收到 READY；请核对 M/S 调试固件";
       }
     }
+    if (capture) {
+      const c = st.capture;
+      if (!st.active) { feedback = "会话已结束，抓图取消"; capture = null; }
+      else if (c?.id === capture.id && c.code !== 1) {
+        feedback = c.code === 4 ? `#${c.frameNo} · S0 B1 · 161 B 已收齐并校验`
+          : c.code === 2 ? "抓图失败：这发未采到 S0 首批" : "抓图超时：未开始下一发长按测距";
+        if (c.code === 4) { picked = c.frameNo; seen.data = -1; }
+        capture = null;
+      } else if (Date.now() >= capture.until) {
+        feedback = capture.ack ? "已接单，但没收到完整原始图" : "未收到主控接单，请确认 M/S 均为原样抓图版";
+        capture = null;
+      } else if (c?.id === capture.id && !capture.ack) {
+        capture.ack = true;
+        feedback = "主控已接单，等待 S0 B1 原始图；请长按 SHOT";
+      }
+    }
     updateButtons();
     const message = feedback || (st.active && st.session === session
-      ? `调试中 · 会话 0x${st.session.toString(16)} · 最近 ${st.frames.size} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
+      ? `调试中 · 会话 0x${st.session.toString(16)} · 最近 ${st.frames.size} 发 · 丢 ${st.drops} B · 待发 ${st.pending} B${st.caps & RAW161_CAP ? "" : " · 当前 M 不支持原样抓图"}${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
       : (st.ready && st.session === session ? "会话已结束" : "空闲（未进入调试）"));
     if (disableChanged || status.textContent !== message) status.textContent = message;
 
@@ -234,7 +258,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       for (const f of frames.slice(0, 40)) {
         const best = f.records.filter((r) => r.flags & MF.HAS_PEAK).pop();
         const any = best || f.records[0];
-        const ok = !!(best || f.hist);
+        const ok = !!best;
         rows.push(`<div class="tunRow${f.frameNo === picked ? " sel" : ""}" data-no="${f.frameNo}" style="cursor:pointer;padding:3px 6px;border-radius:4px;${f.frameNo === picked ? "background:#eef3ff;font-weight:600" : ""}">`
           + `<b>#${f.frameNo}</b> ${any ? cm(any.distCm) : "—"} <span style="color:${ok ? "#2e7d32" : "#999"}">${ok ? "有峰" : "无峰"}</span>`
           + `${f.hist ? ' <span style="color:#3b65c8">图</span>' : ""}</div>`);

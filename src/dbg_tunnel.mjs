@@ -10,12 +10,13 @@
  * ============================================================ */
 
 export const DBG_TUN_APP = 0x2c;
+export const RAW161_CAP = 0x02, RAW161_BYTES = 161;
 
 /* 类型只占 tv 的低 4 位——所以这里是 1..A，不是 0x11..0x1A。
  * 线上一字节仍是 (版本<<4)|类型：OPEN → 0x11、MEAS → 0x16。 */
 export const T = {
   OPEN: 0x1, READY: 0x2, CLOSE: 0x3, ACK: 0x4, ALIVE: 0x5,
-  MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa, HIST_DS: 0xb,
+  MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa, HIST_DS: 0xb, HIST_STATE: 0xc,
 };
 
 export const MF = {
@@ -84,7 +85,7 @@ export function createTunnel() {
   const log = [];                 /* 全局文本行 */
   const state = {
     session: 0, ready: false, active: false, drops: 0, pending: 0,
-    badFrames: 0, lastAlive: null, frames,
+    badFrames: 0, lastAlive: null, caps: 0, capture: null, frames,
   };
 
   function frameOf(no) {
@@ -101,11 +102,15 @@ export function createTunnel() {
     const type = f[4] & 0x0f;
     const plen = f[9];
     const p = f.slice(10, 10 + plen);
+    const session = f[5] | (f[6] << 8);
+    if (state.ready && type !== T.READY && session !== state.session) return;
     updates.status++;
     switch (type) {
       case T.READY:
         state.ready = true; state.active = true;
-        state.session = f[5] | (f[6] << 8);
+        state.session = session;
+        state.caps = p[4] || 0;
+        state.capture = null;
         updates.log++;
         log.push(`[READY] 会话 0x${state.session.toString(16)} · 单片 ${p[1] ?? 0} B · 文本环 ${p[2] ?? 0} B · 记录环 ${p[3] ?? 0}`);
         break;
@@ -134,29 +139,33 @@ export function createTunnel() {
         break;
       }
       case T.HIST_DS: {
+        if (plen !== 132 && plen !== 136) break;
         const no = p[0] | (p[1] << 8);
         const g = frameOf(no);
         g.histStage = p[2]; g.histBatch = p[3];
-        if (p.length >= 8 + 8) {              /* 近距版：多带 peakBin / distCm 用于标定 */
-          g.peakBin = p[4] | (p[5] << 8);
-          g.distCm = p[6] | (p[7] << 8);
-          g.hist = p.slice(8);
-        } else {
-          g.hist = p.slice(4);
-        }
+        g.hist = p.slice(plen === 136 ? 8 : 4);
         g.histLen = g.hist.length;
         g.histKind = "ds";
         updates.data++;
         break;
       }
+      case T.HIST_STATE: {
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 3 || p[2] < 1 || p[2] > 3) break;
+        const id = p[0] | (p[1] << 8);
+        if (id) state.capture = { id, code: p[2] };
+        break;
+      }
       case T.HIST_SEG: {
-        const no = p[0] | (p[1] << 8);
-        const g = frameOf(no);
-        updates.data++;
-        g.hist = p.slice(4);
-        g.histLen = p.length - 4;
-        g.histStage = p[2]; g.histBatch = p[3];
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 7 + RAW161_BYTES || p[4] !== 0 || p[5] !== 1) break;
+        const id = p[0] | (p[1] << 8);
+        if (!id) break;
+        const no = p[2] | (p[3] << 8), g = frameOf(no);
+        g.hist = p.slice(7);
+        g.histLen = RAW161_BYTES;
+        g.histStage = p[4]; g.histBatch = p[5]; g.histRes = p[6];
         g.histKind = "raw";
+        state.capture = { id, code: 4, frameNo: no };
+        updates.data++;
         break;
       }
       case T.CLOSE:
@@ -178,6 +187,7 @@ export function createTunnel() {
       if (!(buf[i] === 0xaa && buf[i + 1] === 0x55 && buf[i + 2] === 0x44 && buf[i + 3] === 0x47)) { i++; continue; }
       const plen = buf[i + 9];
       const total = 10 + plen + 2;
+      if ((buf[i + 4] >> 4) !== 1 || plen > 224) { i++; continue; }
       if (i + total > buf.length) break;                     /* 半帧：等后续 */
       const crc = crc16(buf, i + 4, 6 + plen);
       if ((buf[i + 10 + plen] | (buf[i + 11 + plen] << 8)) !== crc) {
@@ -195,6 +205,7 @@ export function createTunnel() {
     frames.clear(); log.length = 0;
     state.session = 0; state.ready = false; state.active = false;
     state.drops = 0; state.pending = 0; state.badFrames = 0;
+    state.caps = 0; state.capture = null;
   }
 
   return { push, reset, state, log, frames, updates };
@@ -203,6 +214,7 @@ export function createTunnel() {
 /** 打开/关闭会话的命令帧（网页 → 副板） */
 export function openCommand(session = 0x1234) { return makeFrame(T.OPEN, session, 0); }
 export function closeCommand(session = 0x1234) { return makeFrame(T.CLOSE, session, 0); }
+export function rawCommand(session, requestId) { return makeFrame(T.HIST_REQ, session, requestId); }
 export function histCommand(session, stage, batch, offset = 0) {
   return makeFrame(T.HIST_REQ, session, 0, new Uint8Array([stage, batch, offset & 0xff, (offset >> 8) & 0xff]));
 }
