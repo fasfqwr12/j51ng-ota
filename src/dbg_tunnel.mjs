@@ -173,22 +173,38 @@ export function createTunnel() {
         break;
       }
       case T.HIST_ACC: {
-        /* 一批一条：请求号(2) + 参数(26) + 原始 161 B。不再抽缩略，每批都是整图。 */
+        /* 一批一条：请求号(2) + 参数(26) + 原始 161 B。
+         * 161 B = 1 B 头 + 5 段 × (bin1_loc(2,大端) + 15 × u16 大端)。
+         * 绝对 bin = (bin1_loc + i) & 2047；米 = (bin<<res + start_delay*32) * tdc_cm / 100。 */
         if (!state.active || !(state.caps & CAP_HIST) || plen !== ACC_BYTES) break;
         const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
         const frameNo = view.getUint16(2, true);
-        const bins = p.slice(2 + HB_BYTES);
-        let peakIdx = 0, peakVal = 0;
-        for (let i = 0; i < bins.length; i++) if (bins[i] > peakVal) { peakVal = bins[i]; peakIdx = i; }
+        const res = view.getUint8(6), startDelay = view.getUint16(7, true);
+        const tdcCm = view.getFloat32(9, true);
+        const raw = p.slice(2 + HB_BYTES);
+        const pts = new Map();
+        for (let k = 0; k < 5; k++) {
+          const o = 1 + 32 * k;
+          const loc = (raw[o] << 8) | raw[o + 1];
+          for (let i = 0; i < 15; i++) {
+            const v = (raw[o + 2 + 2 * i] << 8) | raw[o + 3 + 2 * i];
+            const bin = (loc + i) & 2047;
+            if (v > (pts.get(bin) || 0)) pts.set(bin, v);
+          }
+        }
+        const points = [...pts.entries()].map(([bin, val]) => ({
+          bin, val, m: (bin * (1 << res) + startDelay * 32) * tdcCm / 100,
+        })).sort((a, b) => a.m - b.m);
+        const peak = points.reduce((a, b) => (b.val > a.val ? b : a), { bin: 0, val: 0, m: 0 });
         const g = frameOf(frameNo);
         g.batches = g.batches || [];
         g.batches.push({
-          batch: view.getUint8(4), phase: view.getUint8(5), res: view.getUint8(6),
-          startDelay: view.getUint16(7, true), tdcCm: view.getFloat32(9, true),
+          batch: view.getUint8(4), phase: view.getUint8(5), res, startDelay, tdcCm,
           shots: view.getUint16(13, true), addedShots: view.getUint16(15, true),
           valid: view.getUint8(17), distCm: view.getUint32(18, true),
           engy: view.getUint16(22, true), snr: view.getUint16(24, true),
-          vldMv: view.getUint16(26, true), bins, peakIdx, peakVal,
+          vldMv: view.getUint16(26, true),
+          points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
         });
         trim();
         updates.data++;

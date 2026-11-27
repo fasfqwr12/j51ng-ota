@@ -104,16 +104,20 @@ test("逐批抓图：接单、每批一条 189 B 整图、帧尾带批数", () =
   dv.setUint16(22, 10000, true);
   dv.setUint16(24, 55, true);
   dv.setUint16(26, 16000, true);
-  item[28 + 18] = 250;             /* 峰字节 */
+  /* 161 B = 头 1 + 5 段；第 0 段 bin1_loc=2044，第 7 个 bin 放 250 → 绝对 bin 6 */
+  const h0 = 2 + 26;
+  item[h0 + 1] = 0x07; item[h0 + 2] = 0xFC;      /* raw[1..2] = bin1_loc */
+  item[h0 + 3 + 2 * 7] = 0; item[h0 + 4 + 2 * 7] = 250;  /* raw[17..18] = bin7 */
   tun.push(makeFrame(T.HIST_ACC, sid, 2, item));
   const g = tun.frames.get(7);
   assert.equal(g.batches.length, 1);
   assert.equal(g.batches[0].batch, 3);
   assert.equal(g.batches[0].distCm, 810);
   assert.equal(g.batches[0].shots, 128);
-  assert.equal(g.batches[0].bins.length, 161);
+  assert.ok(g.batches[0].points.length > 0);
   assert.equal(g.batches[0].peakVal, 250);
-  assert.equal(g.batches[0].peakIdx, 18);
+  assert.equal(g.batches[0].peakBin, (2044 + 7) & 2047);
+  assert.ok(Math.abs(g.batches[0].peakM - ((((2044 + 7) & 2047) * 32 + 12 * 32) * 4.16378) / 100) < 0.01);
 });
 
 test("HIST_REQ 命令带阶段/批号/偏移", () => {

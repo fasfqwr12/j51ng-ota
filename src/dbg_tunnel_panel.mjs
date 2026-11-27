@@ -83,13 +83,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const hex = (arr) => Array.from(arr, (v) => (v & 0xff).toString(16).padStart(2, "0")).join("");
     const rows = [[
       "frame", "batch", "phase", "resolution", "start_delay", "tdc_cm_per_code", "shots", "added_shots",
-      "valid", "dist_m", "engy", "snr", "vld_mv", "peak_byte", "peak_val", "bytes", "hist_hex",
+      "valid", "dist_m", "engy", "snr", "vld_mv", "peak_bin", "peak_val", "peak_m", "points", "hist_hex",
     ].join(",")];
     for (const v of views) {
       rows.push([
         v.frameNo, v.batch, v.phase, v.res, v.startDelay, v.tdcCm, v.shots, v.addedShots,
         v.valid, v.distCm ? (v.distCm / 100).toFixed(2) : "", v.engy, v.snr, v.vldMv,
-        v.peakIdx, v.peakVal, v.bins.length, hex(v.bins),
+        v.peakBin, v.peakVal, v.peakM.toFixed(2), v.points.length, hex(v.bins),
       ].join(","));
     }
     const a2 = document.createElement("a");
@@ -137,11 +137,11 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       if (f.batches && f.batches.length) {
         for (const b of f.batches) out.push({ frameNo: f.frameNo, ...b });
       } else if (f.hist && f.hist.length) {
-        let pi = 0, pv = 0;
-        for (let i = 0; i < f.hist.length; i++) if (f.hist[i] > pv) { pv = f.hist[i]; pi = i; }
+        const points = Array.from(f.hist, (val, bin) => ({ bin, val, m: bin }));
+        const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
         out.push({ frameNo: f.frameNo, batch: f.histBatch ?? 0, phase: 0, res: f.histRes ?? 0,
           startDelay: 0, tdcCm: 0, shots: 0, addedShots: 0, valid: 0, distCm: 0, engy: 0,
-          snr: 0, vldMv: 0, bins: f.hist, peakIdx: pi, peakVal: pv });
+          snr: 0, vldMv: 0, bins: f.hist, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m });
       }
     }
     return out.sort((a, b) => (a.frameNo - b.frameNo) || (a.batch - b.batch));
@@ -175,7 +175,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const d = lastDraw;
       const idx = Math.max(0, Math.min(d.pts.length - 1, Math.floor((x - d.pad.l) / d.bw)));
       drawFigure(d.view, idx);
-      hoverBox.textContent = `字节 ${d.pts[idx].from} · 计数 ${d.pts[idx].peak}`;
+      hoverBox.textContent = `${d.pts[idx].from.toFixed(2)} m · bin ${d.pts[idx].bin} · 计数 ${d.pts[idx].peak}`;
     });
     cv.addEventListener("mouseleave", () => { if (lastDraw) drawFigure(lastDraw.view, -1); });
     return true;
@@ -236,17 +236,17 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const pad = { l: 46, r: 10, t: 18, b: 28 };
-    const h = view?.bins;
-    if (!h || !h.length) {
+    const pts0 = view?.points;
+    if (!pts0 || !pts0.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
       ctx.fillText("没有已收齐的图：点「开始抓图」，再长按 SHOT", pad.l, H / 2);
       hoverBox.textContent = ""; lastDraw = null; return;
     }
-    const pts = Array.from(h, (v, i) => ({ from: i, peak: v }));
+    const pts = pts0.map((q) => ({ from: q.m, peak: q.val, bin: q.bin }));
     if (hoverIdx < 0) {
       const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
       hoverBox.textContent = `帧 #${view.frameNo} · 第 ${view.batch} 批 · 阶段 ${view.phase} · RES${view.res}`
-        + ` · 峰 字节${view.peakIdx}=${view.peakVal} · 芯片判距 ${dist} · 发数 ${view.shots} · ${view.bins.length} B`;
+        + ` · 峰 bin${view.peakBin}(${view.peakM.toFixed(2)} m)=${view.peakVal} · 芯片判距 ${dist} · 发数 ${view.shots}`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
@@ -276,14 +276,14 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const i = Math.round((pts.length - 1) * g / ticks);
       const x = X(i);
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
-      ctx.fillText(String(pts[i].from), Math.min(x - 6, W - pad.r - 20), H - pad.b + 17);
+      ctx.fillText(pts[i].from.toFixed(1), Math.min(x - 8, W - pad.r - 24), H - pad.b + 17);
     }
     const px = X(hi) + bw / 2;
     ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
     ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "rgba(217,83,79,.92)";
     const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)}m` : "-";
-    ctx.fillText(`字节 ${pts[hi].from} · ${dist}`, Math.min(px + 4, W - pad.r - 96), pad.t + 10);
+    ctx.fillText(`${pts[hi].from.toFixed(2)} m · 芯片 ${dist}`, Math.min(px + 4, W - pad.r - 110), pad.t + 10);
     if (hoverIdx >= 0 && hoverIdx < pts.length) {
       const hx = X(hoverIdx) + bw / 2;
       ctx.strokeStyle = "rgba(60,80,100,.45)"; ctx.beginPath();
