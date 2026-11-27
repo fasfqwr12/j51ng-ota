@@ -79,34 +79,28 @@ test("未带帧号的文本只保留在会话日志里", () => {
   assert.equal(tun.state.frames.get(5).text.length, 0);
 });
 
-test("原样抓图：接单和坏帧不算有图，14 个通知重组成完整 161 B", () => {
+test("流式抓图：接单常驻、32 点批次摘要、完整 161 B 带帧号", () => {
   const tun = createTunnel(), sid = 0x2345, id = 0x3456;
   tun.push(makeFrame(T.READY, sid, 0, Uint8Array.of(1, 224, 128, 8, RAW161_CAP, 0)));
   const cmd = rawCommand(sid, id);
-  assert.equal(cmd.length + 7, 19); // 默认 ATT MTU 下仍可单次写入
-  assert.deepEqual([...cmd.slice(4, 10)], [0x18, 0x45, 0x23, 0x56, 0x34, 0]);
-  tun.push(makeFrame(T.HIST_STATE, sid, 1, Uint8Array.of(0x56, 0x34, 1)));
-  assert.deepEqual(tun.state.capture, {id, code: 1});
-  assert.equal(tun.frames.size, 0);
-  const raw = Uint8Array.from({length: 161}, (_, i) => (i * 127) & 0xff);
-  const payload = Uint8Array.of(0x56, 0x34, 6, 0, 0, 1, 5, ...raw);
-  tun.push(makeFrame(T.HIST_SEG, sid + 1, 2, payload));
-  tun.push(makeFrame(T.HIST_SEG, sid, 2, payload.slice(0, -1)));
-  const bad = makeFrame(T.HIST_SEG, sid, 2, payload); bad[20] ^= 1;
-  tun.push(bad);
-  assert.equal(tun.frames.size, 0);
-  assert.equal(tun.state.badFrames, 1);
-  const frame = makeFrame(T.HIST_SEG, sid, 3, payload);
-  assert.equal(frame.length, 180);
-  for (let i = 0; i < frame.length - 11; i += 13) {
-    tun.push(frame.slice(i, i + 13));
-    assert.equal(tun.frames.size, 0);
-  }
-  tun.push(frame.slice(169));
-  const f = tun.frames.get(6);
-  assert.deepEqual(f.hist, raw);
-  assert.equal(f.histLen, 161); assert.equal(f.histBatch, 1); assert.equal(f.histRes, 5);
-  assert.deepEqual(tun.state.capture, {id, code: 4, frameNo: 6});
+  assert.equal(cmd.length + 7, 19);
+  tun.push(makeFrame(T.HIST_STATE, sid, 1, Uint8Array.of(0x56, 0x34, 1, 0, 0, 0, 5)));
+  assert.equal(tun.state.capture.code, 1);
+
+  /* 每累加一批：42 B 摘要 */
+  const acc = Uint8Array.of(7, 0, 3, 0x80, 0x01, 0x22, 0, 250, 0x10, 0x27, ...new Uint8Array(32).fill(9));
+  tun.push(makeFrame(T.HIST_ACC, sid, 2, acc));
+  const g = tun.frames.get(7);
+  assert.equal(g.acc.length, 1);
+  assert.deepEqual(g.acc[0], {batch:3, shots:384, peakBin:34, peakVal:250, engy:10000, bins:new Array(32).fill(9)});
+  assert.equal(tun.frames.size, 1);
+
+  /* 完整 161 B：id(2) 帧号(2) 批号(1) 数据(161) */
+  const raw = Uint8Array.from({length: 161}, (_, i) => (i * 7) & 0xff);
+  const seg = makeFrame(T.HIST_SEG, sid, 3, Uint8Array.of(0x56, 0x34, 7, 0, 3, ...raw));
+  for (let i = 0; i < seg.length; i += 13) tun.push(seg.slice(i, i + 13));
+  assert.deepEqual(tun.frames.get(7).hist, raw);
+  assert.equal(tun.frames.get(7).histBatch, 3);
 });
 
 test("HIST_REQ 命令带阶段/批号/偏移", () => {

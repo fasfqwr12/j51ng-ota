@@ -16,7 +16,7 @@ export const RAW161_CAP = 0x02, RAW161_BYTES = 161;
  * 线上一字节仍是 (版本<<4)|类型：OPEN → 0x11、MEAS → 0x16。 */
 export const T = {
   OPEN: 0x1, READY: 0x2, CLOSE: 0x3, ACK: 0x4, ALIVE: 0x5,
-  MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa, HIST_DS: 0xb, HIST_STATE: 0xc,
+  MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa, HIST_DS: 0xb, HIST_STATE: 0xc, HIST_ACC: 0xd,
 };
 
 export const MF = {
@@ -150,21 +150,33 @@ export function createTunnel() {
         break;
       }
       case T.HIST_STATE: {
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 3 || p[2] < 1 || p[2] > 3) break;
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 7) break;
         const id = p[0] | (p[1] << 8);
-        if (id) state.capture = { id, code: p[2] };
+        if (id) state.capture = { id, code: p[2], batches: p[3], drops: p[4], bestBatch: p[5], res: p[6] };
+        break;
+      }
+      case T.HIST_ACC: {
+        /* 每累加一批一条：帧号(2) 批号(1) 发数(2) 峰位(2) 峰值(1) 能量(2) + 32 点缩略 */
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 42) break;
+        const no = p[0] | (p[1] << 8);
+        const g = frameOf(no);
+        g.acc = g.acc || [];
+        g.acc.push({
+          batch: p[2], shots: p[3] | (p[4] << 8), peakBin: p[5] | (p[6] << 8),
+          peakVal: p[7], engy: p[8] | (p[9] << 8), bins: Array.from(p.slice(10)),
+        });
+        g.histStage = 0;
+        updates.data++;
         break;
       }
       case T.HIST_SEG: {
-        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 7 + RAW161_BYTES || p[4] !== 0 || p[5] !== 1) break;
-        const id = p[0] | (p[1] << 8);
-        if (!id) break;
-        const no = p[2] | (p[3] << 8), g = frameOf(no);
-        g.hist = p.slice(7);
+        if (!state.active || !(state.caps & RAW161_CAP) || plen !== 5 + RAW161_BYTES) break;
+        const g = frameOf(p[2] | (p[3] << 8));
+        g.hist = p.slice(5);
         g.histLen = RAW161_BYTES;
-        g.histStage = p[4]; g.histBatch = p[5]; g.histRes = p[6];
         g.histKind = "raw";
-        state.capture = { id, code: 4, frameNo: no };
+        g.histBatch = p[4];
+        g.histStage = 0;
         updates.data++;
         break;
       }

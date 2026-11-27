@@ -28,7 +28,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const active = tunnel.state.active && tunnel.state.session === session;
     if (openBtn) openBtn.disabled = busy || !!deadline || active;
     if (closeBtn) closeBtn.disabled = busy || !!deadline || !active;
-    if (histBtn) histBtn.disabled = busy || !!deadline || !active || !!capture || !(tunnel.state.caps & RAW161_CAP);
+    if (histBtn) { histBtn.disabled = busy || !!deadline || !active || !(tunnel.state.caps & RAW161_CAP);
+      histBtn.textContent = capture ? "停止抓图" : "开始抓图"; }
   }
 
   async function command(open) {
@@ -62,16 +63,15 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   openBtn?.addEventListener("click", () => command(true));
   closeBtn?.addEventListener("click", () => command(false));
   histBtn?.addEventListener("click", async () => {
-    if (busy || deadline || capture || !tunnel.state.active || tunnel.state.session !== session || !(tunnel.state.caps & RAW161_CAP)) return;
-    requestId = requestId % 0xffff + 1;
-    const req = capture = { id: requestId, until: Date.now() + 10000, ack: false };
-    feedback = "抓图请求发送中…"; render();
+    if (busy || deadline || !tunnel.state.active || tunnel.state.session !== session) return;
+    const stopping = !!capture;
+    const id = stopping ? capture.id : (requestId = requestId % 0xffff + 1);
+    feedback = stopping ? "正在关闭抓图…" : "抓图请求发送中…"; render();
     try {
-      await sendFrame(DBG_TUN_APP, rawCommand(session, req.id));
-      if (capture === req && !req.ack) feedback = "请求已发，等待主控接单…";
-    } catch (e) {
-      if (capture === req && !req.ack) { capture = null; feedback = `发送抓图请求失败：${e.message}`; }
-    }
+      await sendFrame(DBG_TUN_APP, rawCommand(session, id));
+      if (stopping) { capture = null; feedback = "已关闭抓图（接单常驻已取消）"; }
+      else { capture = { id, until: Date.now() + 8000, ack: false }; feedback = "请求已发，等待主控接单…"; }
+    } catch (e) { feedback = `抓图命令发送失败：${e.message}`; }
     render();
   });
 
@@ -161,6 +161,49 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     });
     cv.addEventListener("mouseleave", () => { if (lastDraw) drawHist(lastDraw.frame, -1); });
     return true;
+  }
+
+  /* 累加曲线：横轴=批号，红线=峰值，蓝线=每批总能量 */
+  let accCv = null, accCtx = null;
+  function drawAcc(frame) {
+    const series = frame?.acc;
+    if (!plotEl) return;
+    if (!accCv) {
+      accCv = document.createElement("canvas");
+      accCv.style.cssText = "width:100%;height:150px;display:block;margin-bottom:8px;background:#fff;border:1px solid #e8eef5;border-radius:6px";
+      plotEl.insertBefore(accCv, plotEl.firstChild);
+      accCtx = accCv.getContext && accCv.getContext("2d");
+    }
+    if (!accCtx) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = plotEl.clientWidth || 640, H = 150;
+    if (accCv.width !== Math.round(W * dpr)) accCv.width = Math.round(W * dpr);
+    if (accCv.height !== Math.round(H * dpr)) accCv.height = Math.round(H * dpr);
+    accCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    accCtx.clearRect(0, 0, W, H);
+    const pad = { l: 42, r: 10, t: 14, b: 20 };
+    if (!series || !series.length) {
+      accCtx.fillStyle = "#8ea1b5"; accCtx.font = "12px sans-serif";
+      accCtx.fillText("还没有累加批次数据：点「开始抓图」，再长按一次 SHOT", pad.l, H / 2);
+      return;
+    }
+    const n = series.length, plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
+    const mxP = Math.max(1, ...series.map((s) => s.peakVal));
+    const mxE = Math.max(1, ...series.map((s) => s.engy));
+    const X = (i) => pad.l + (n === 1 ? plotW / 2 : (i * plotW) / (n - 1));
+    const line = (get, mx, color) => {
+      accCtx.beginPath(); accCtx.strokeStyle = color; accCtx.lineWidth = 1.6;
+      series.forEach((s, i) => { const y = pad.t + plotH - (get(s) / mx) * plotH; i ? accCtx.lineTo(X(i), y) : accCtx.moveTo(X(i), y); });
+      accCtx.stroke();
+      series.forEach((s, i) => { const y = pad.t + plotH - (get(s) / mx) * plotH; accCtx.fillStyle = color; accCtx.fillRect(X(i) - 1.5, y - 1.5, 3, 3); });
+    };
+    accCtx.strokeStyle = "#e8eef5";
+    for (let g = 0; g <= 3; g++) { const y = pad.t + (plotH / 3) * g; accCtx.beginPath(); accCtx.moveTo(pad.l, y); accCtx.lineTo(W - pad.r, y); accCtx.stroke(); }
+    line((s) => s.engy, mxE, "rgba(59,101,200,.85)");
+    line((s) => s.peakVal, mxP, "rgba(217,83,79,.95)");
+    accCtx.fillStyle = "#8ea1b5"; accCtx.font = "11px sans-serif";
+    accCtx.fillText(`${n} 批 · 峰(红)≤${mxP} · 能量(蓝)≤${mxE}`, pad.l, H - 6);
+    series.forEach((s, i) => { if (i % Math.ceil(n / 8) === 0) accCtx.fillText(`B${s.batch}`, X(i) - 6, H - 6 + 0); });
   }
 
   function drawHist(frame, hoverIdx = -1) {
@@ -253,18 +296,14 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
     if (capture) {
       const c = st.capture;
-      if (!st.active) { feedback = "会话已结束，抓图取消"; capture = null; }
-      else if (c?.id === capture.id && c.code !== 1) {
-        feedback = c.code === 4 ? `#${c.frameNo} · S0 B1 · 161 B 已收齐并校验`
-          : c.code === 2 ? "抓图失败：这发未采到 S0 首批" : "抓图超时：未开始下一发长按测距";
-        if (c.code === 4) { picked = c.frameNo; seen.data = -1; }
-        capture = null;
-      } else if (Date.now() >= capture.until) {
-        feedback = capture.ack ? "已接单，但没收到完整原始图" : "未收到主控接单，请确认 M/S 均为原样抓图版";
-        capture = null;
-      } else if (c?.id === capture.id && !capture.ack) {
+      if (!st.active) { feedback = "会话已结束，抓图关闭"; capture = null; }
+      else if (c?.id === capture.id) {
         capture.ack = true;
-        feedback = "主控已接单，等待 S0 B1 原始图；请长按 SHOT";
+        if (c.code === 2) feedback = `本帧 ${c.batches} 批已传${c.drops ? `（丢 ${c.drops}）` : ""} · 最强批 B${c.bestBatch}`;
+        else if (c.code === 1) feedback = "抓图中（常驻）：每次长按都会逐批回传";
+      } else if (!capture.ack && Date.now() >= capture.until) {
+        feedback = "未收到主控接单，请确认 M/S 均为流式版";
+        capture = null;
       }
     }
     updateButtons();
@@ -294,6 +333,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       tableEl.innerHTML = rows.length ? rows.join("") : `<p class="hint">还没有批次记录：进入调试后按住 SHOT 扫一轮。</p>`;
     }
 
+    if (plotEl) drawAcc(frames.find((f) => f.frameNo === picked) || frames.find((f) => f.acc?.length));
     if (plotEl) drawHist(frames.find((f) => f.frameNo === picked) || frames.find((f) => f.hist && f.hist.length) || last);
   }
 
