@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=16";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=17";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -65,8 +65,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         feedback = "OPEN 已发送，等待主控 READY…";
         deadline = Date.now() + 2500;
       } else {
-        feedback = "CLOSE 已发送，等待回执…";
-        deadline = Date.now() + 2500;
+        /* 不等回执：本地立即退出，避免"退不出来"的观感。 */
+        tunnel.markClosed?.();
+        feedback = "已退出调试（本地断开；设备 5 s 空闲后自行关闭）";
+        deadline = 0;
       }
     } catch (e) {
       feedback = `发送失败：${e.message}`;

@@ -84,6 +84,7 @@ export function createTunnel() {
   let buf = new Uint8Array(0);
   const frames = new Map();       /* frameNo → {frameNo, records[], text, hist} */
   const log = [];                 /* 全局文本行 */
+  let suppressUntil = 0;          /* 手动退出后这段时间不再"认领"设备的会话 */
   const state = {
     session: 0, ready: false, active: false, drops: 0, pending: 0,
     badFrames: 0, lastAlive: null, caps: 0, capture: null, frames,
@@ -131,7 +132,9 @@ export function createTunnel() {
         state.drops = (p[2] | (p[3] << 8));
         state.lastAlive = Date.now();
         /* 页面刷新后主控可能还在调试会话里：谁在发帧就认谁的会话，界面自动复活。 */
-        if (!state.active || !state.session) { state.active = true; state.session = session; }
+        if (Date.now() > suppressUntil && (!state.active || !state.session)) {
+          state.active = true; state.session = session;
+        }
         break;
       case T.MEAS:
         if (p.length >= MEAS_BYTES) {
@@ -271,6 +274,12 @@ export function createTunnel() {
       i += total;
     }
     buf = buf.slice(i);
+  }
+
+  /* 手动退出：本地立即视为断开，10 s 内不自动接回（设备自己 5 s 空闲就会退出）。 */
+  function markClosed() {
+    suppressUntil = Date.now() + 10000;
+    state.active = false; state.ready = false; state.capture = null;
   }
 
   function reset() {
