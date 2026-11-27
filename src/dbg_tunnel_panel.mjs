@@ -3,6 +3,9 @@ import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
 // 只对已收到的数据做显示聚合，不能把原始字节当作已经解码的 bin。
+/* 只画 30 m 以内：整机只看这个量程。 */
+export const MAX_M = 30;
+
 export function previewMaxBuckets(samples, limit = 24) {
   const n = Math.min(samples.length, limit);
   return Array.from({ length: n }, (_, i) => {
@@ -236,7 +239,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const pad = { l: 46, r: 10, t: 18, b: 28 };
-    const pts0 = view?.points;
+    const all = view?.points;
+    const pts0 = all && all.length ? (all.filter((q) => q.m <= MAX_M).length ? all.filter((q) => q.m <= MAX_M) : all) : all;
     if (!pts0 || !pts0.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
       ctx.fillText("没有已收齐的图：点「开始抓图」，再长按 SHOT", pad.l, H / 2);
@@ -246,7 +250,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (hoverIdx < 0) {
       const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
       hoverBox.textContent = `帧 #${view.frameNo} · 第 ${view.batch} 批 · 阶段 ${view.phase} · RES${view.res}`
-        + ` · 峰 bin${view.peakBin}(${view.peakM.toFixed(2)} m)=${view.peakVal} · 芯片判距 ${dist} · 发数 ${view.shots}`;
+        + ` · 峰 bin${view.peakBin}(${view.peakM.toFixed(2)} m)=${view.peakVal} · 芯片判距 ${dist} · 发数 ${view.shots} · 只画 ≤${MAX_M} m`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
