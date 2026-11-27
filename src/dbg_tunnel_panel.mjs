@@ -17,6 +17,26 @@ export function previewMaxBuckets(samples, limit = 24) {
   });
 }
 
+/* 局部图以 161 B 原始载荷为准：保留窗口内的零计数；重叠格取最大，不做累加。 */
+function decodeLocalForExport({ batchMeta: batch }) {
+  const raw = batch?.raw;
+  if (raw?.length !== 161 || !Number.isFinite(batch.tdcCm) || batch.tdcCm <= 0) return null;
+  const step = (2 ** batch.res) * batch.tdcCm / 100, offset = batch.startDelay * 32 * batch.tdcCm / 100;
+  const bins = new Map();
+  for (let o = 1; o < raw.length; o += 32) {
+    const window = raw.subarray(o, o + 32);
+    if (!window.some(Boolean)) continue; // 全零记录无法区分真实零窗与空占位，只保留在原始 hex。
+    const start = (raw[o] << 8) | raw[o + 1];
+    for (let i = 0; i < 15; i++) {
+      const bin = (start + i) & 2047;
+      const val = (raw[o + 2 + 2 * i] << 8) | raw[o + 3 + 2 * i];
+      if (bin * step + offset <= MAX_M) bins.set(bin, Math.max(bins.get(bin) ?? 0, val));
+    }
+  }
+  const hex = "0x" + Array.from(raw, (v) => v.toString(16).padStart(2, "0")).join("");
+  return { bins, step, offset, hex };
+}
+
 export function bindTunnelPanel(tunnel, sendFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
@@ -137,13 +157,24 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       });
       if (values.some((v) => v !== "")) rows.push([bin, m?.toFixed(4) ?? "", ...values]);
     }
+    const local = views.map(decodeLocalForExport);
+    const localHeader = ["local_bin", "distance_m", ...views.map((v) => `frame_${v.frameNo}`)];
+    rows.push([], localHeader);
+    rows.push(["local_hist_hex", "", ...local.map((l) => l?.hex ?? "")]);
+    const grid = local.find(Boolean);
+    const commonGrid = grid && local.every((l) => !l || (l.step === grid.step && l.offset === grid.offset));
+    const localBins = [...new Set(local.flatMap((l) => l ? [...l.bins.keys()] : []))].sort((a, b) => a - b);
+    for (const bin of localBins) {
+      const m = commonGrid ? (bin * grid.step + grid.offset).toFixed(4) : "";
+      rows.push([bin, m, ...local.map((l) => l?.bins.get(bin) ?? "")]);
+    }
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" }));
     link.download = `hist_waveforms_${views.length}.csv`;
     link.click();
     const url = link.href;
     setTimeout(() => URL.revokeObjectURL?.(url), 1000);
-    feedback = `已导出 ${views.length} 列波形（CLIPPED 表示封顶）`;
+    feedback = `已导出 ${views.length} 列波形及同帧局部原始计数（CLIPPED 表示封顶）`;
     render();
   });
 

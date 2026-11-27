@@ -156,7 +156,7 @@ test("导出：一帧一列，含 ENG/SNR 和封顶标记", async () => {
     dv.setUint16(2, 9, true); dv.setUint8(4, 1); dv.setUint8(6, 0);
     dv.setFloat32(9, 4.16378, true); dv.setUint16(13, 128, true); dv.setUint16(18, 810, true);
     dv.setUint16(24, 372, true);
-    const h0 = 28; item[h0 + 1] = 0x07; item[h0 + 2] = 0xD0; item[h0 + 29] = 200;
+    const h0 = 28; item[h0 + 2] = 200; item[h0 + 30] = 200;
     tun.push(makeFrame(T.HIST_ACC, 1, 1, item));
     els.bdTunExport.click();
     assert.equal(csv, "", "仅局部图不导出");
@@ -174,7 +174,11 @@ test("导出：一帧一列，含 ENG/SNR 和封顶标记", async () => {
     assert.ok(lines.includes("engy,,0,"));
     assert.ok(lines.includes("snr,,372,"));
     assert.ok(lines.includes("0,0.0000,CLIPPED,0"));
-    assert.equal(lines.at(-1), "721,29.9936,0,0");
+    const local = lines.indexOf("local_bin,distance_m,frame_9,frame_10");
+    assert.equal(lines[local - 2], "721,29.9936,0,0");
+    assert.match(lines[local + 1], /^local_hist_hex,,0x[0-9a-f]{322},$/);
+    assert.ok(lines.slice(local).includes("200,8.3276,0,"), "窗口内零计数；未收到局部图的帧留空");
+    assert.ok(lines.slice(local).includes("213,8.8689,200,"), "局部计数不走全图压缩");
   } finally {
     globalThis.document = oldDoc; globalThis.setInterval = oldInt;
     globalThis.URL = oldURL; globalThis.Blob = oldBlob;
