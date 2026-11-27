@@ -75,6 +75,30 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     render();
   });
 
+  /* 导出当前这一发的原始图：CSV（含元信息+逐字节值）＋ 同目录可再转 JSON 的 hex 行 */
+  const exportBtn = $("bdTunExport");
+  exportBtn?.addEventListener("click", () => {
+    const frames = [...tunnel.state.frames.values()];
+    const f = frames.find((x) => x.frameNo === picked && x.hist?.length) || frames.reverse().find((x) => x.hist?.length);
+    if (!f) { feedback = "还没有可导出的图：先抓一发"; render(); return; }
+    const hex = Array.from(f.hist, (v) => v.toString(16).padStart(2, "0")).join("");
+    let pi = 0;
+    Array.prototype.forEach.call(f.hist, (v, i) => { if (v > f.hist[pi]) pi = i; });
+    const rows = [
+      "# frame,res,stage,batch,bytes,peakIndex,peakValue",
+      `# ${f.frameNo},${f.histRes ?? ""},${f.histStage ?? ""},${f.histBatch ?? ""},${f.hist.length},${pi},${f.hist[pi]}`,
+      "# hex," + hex,
+      "index,value",
+    ];
+    Array.prototype.forEach.call(f.hist, (v, i) => rows.push(`${i},${v}`));
+    const a2 = document.createElement("a");
+    a2.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
+    a2.download = `hist_f${f.frameNo}_raw${f.hist.length}.csv`;
+    a2.click();
+    feedback = `已导出 #${f.frameNo}（${f.hist.length} B）到下载目录`;
+    render();
+  });
+
   clearBtn?.addEventListener("click", () => {
     tunnel.log.length = 0;
     tunnel.frames.clear();
