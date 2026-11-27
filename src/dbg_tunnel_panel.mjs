@@ -92,7 +92,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       rows.push([
         v.frameNo, v.batch, v.phase, v.res, v.startDelay, v.tdcCm, v.shots, v.addedShots,
         v.valid, v.distCm ? (v.distCm / 100).toFixed(2) : "", v.engy, v.snr, v.vldMv,
-        v.peakBin, v.peakVal, v.peakM.toFixed(2), v.points.length, hex(v.bins),
+        v.peakBin, v.peakVal, v.peakM.toFixed(2), v.points.length, hex(v.raw || []),
       ].join(","));
     }
     const a2 = document.createElement("a");
@@ -144,7 +144,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
         const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
         out.push({ frameNo: f.frameNo, batch: f.histBatch ?? 0, phase: 0, res: f.histRes ?? 0,
           startDelay: 0, tdcCm: 0, shots: 0, addedShots: 0, valid: 0, distCm: 0, engy: 0,
-          snr: 0, vldMv: 0, bins: f.hist, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m });
+          snr: 0, vldMv: 0, raw: f.hist, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m });
       }
     }
     return out.sort((a, b) => (a.frameNo - b.frameNo) || (a.batch - b.batch));

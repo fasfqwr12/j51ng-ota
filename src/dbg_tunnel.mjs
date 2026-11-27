@@ -204,7 +204,7 @@ export function createTunnel() {
           valid: view.getUint8(17), distCm: view.getUint32(18, true),
           engy: view.getUint16(22, true), snr: view.getUint16(24, true),
           vldMv: view.getUint16(26, true),
-          points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
+          raw, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
         });
         trim();
         updates.data++;

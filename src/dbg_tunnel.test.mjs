@@ -120,6 +120,40 @@ test("逐批抓图：接单、每批一条 189 B 整图、帧尾带批数", () =
   assert.ok(Math.abs(g.batches[0].peakM - ((((2044 + 7) & 2047) * 32 + 12 * 32) * 4.16378) / 100) < 0.01);
 });
 
+
+test("导出：一批一行，含米轴与 161 B", async () => {
+  const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
+  const els = {}; const mk = (id) => (els[id] = els[id] || { style: {}, textContent: "", disabled: false,
+    appendChild() {}, addEventListener(_, fn) { this.click = fn; }, getContext: () => null,
+    getBoundingClientRect: () => ({ left: 0, width: 800 }), closest: () => null, getClientRects: () => [1], contains: () => true });
+  const oldDoc = globalThis.document, oldInt = globalThis.setInterval, oldURL = globalThis.URL, oldBlob = globalThis.Blob;
+  let csv = "";
+  globalThis.document = { hidden: false, createElement: (tag) => (tag === "a" ? { click() {}, set href(v) { this._h = v; } } : mk(tag)),
+    getElementById: (id) => mk(id) };
+  globalThis.setInterval = () => 0;
+  globalThis.Blob = class { constructor(parts) { csv = parts.join(""); } };
+  globalThis.URL = { createObjectURL: () => "blob:x" };
+  try {
+    const tun = createTunnel();
+    bindTunnelPanel(tun, async () => {});
+    tun.push(makeFrame(T.READY, 1, 0, Uint8Array.of(1, 224, 128, 8, CAP_HIST, 2)));
+    const item = new Uint8Array(189); const dv = new DataView(item.buffer);
+    dv.setUint16(2, 9, true); dv.setUint8(4, 2); dv.setUint8(6, 0);
+    dv.setFloat32(9, 4.16378, true); dv.setUint16(13, 128, true); dv.setUint16(18, 810, true);
+    const h0 = 28; item[h0 + 1] = 0x07; item[h0 + 2] = 0xD0; item[h0 + 29] = 200;
+    tun.push(makeFrame(T.HIST_ACC, 1, 1, item));
+    els.bdTunExport.click();
+    const lines = csv.trim().split("\n");
+    assert.equal(lines.length, 2, "表头 + 一行批次");
+    assert.ok(lines[0].includes("peak_m") && lines[0].includes("hist_hex"));
+    assert.ok(lines[1].startsWith("9,2,"));
+    assert.ok(lines[1].split(",").at(-1).length === 322, "161 B 十六进制");
+  } finally {
+    globalThis.document = oldDoc; globalThis.setInterval = oldInt;
+    globalThis.URL = oldURL; globalThis.Blob = oldBlob;
+  }
+});
+
 test("HIST_REQ 命令带阶段/批号/偏移", () => {
   const f = histCommand(0x1234, 0, 2, 161);
   assert.equal(f[4] & 0x0f, T.HIST_REQ);
