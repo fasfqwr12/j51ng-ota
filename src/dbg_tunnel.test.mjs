@@ -159,7 +159,8 @@ test("导出：一帧一列，含 ENG/SNR 和封顶标记", async () => {
     const h0 = 28; item[h0 + 2] = 200; item[h0 + 30] = 200;
     tun.push(makeFrame(T.HIST_ACC, 1, 1, item));
     els.bdTunExport.click();
-    assert.equal(csv, "", "仅局部图不导出");
+    assert.ok(csv.length > 0, "只有结算局部图也能导出");
+    assert.match(csv, /local_hist_hex/);
     for (const frame of [9, 10]) {
       for (let seg = 0; seg < 6; seg++) {
         const p = new Uint8Array(144);

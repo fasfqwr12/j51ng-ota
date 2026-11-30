@@ -134,30 +134,37 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     render();
   });
 
-  /* 一列一个完整全图；元数据按同帧绑定，压缩封顶值不冒充计数。 */
+  /* 一列一帧波形：有收齐六段的全图就导全图；没有就退回结算包自带的局部图，照样能导。 */
   $("bdTunExport")?.addEventListener("click", () => {
-    const views = fullViews();
-    if (!views.length) { feedback = "没有已收齐的全图可导出"; render(); return; }
+    const full = fullViews();
+    const views = full.length ? full : collectViews();
+    if (!views.length) { feedback = "没有可导出的波形：全图和结算局部图都没收到"; render(); return; }
     const rows = [["bin", "distance_m", ...views.map((v) => `frame_${v.frameNo}`)]];
     const meta = (name, get) => rows.push([name, "", ...views.map(get)]);
     meta("dist_m", (v) => v.distCm ? (v.distCm / 100).toFixed(2) : "");
-    meta("valid_num", (v) => v.batchMeta?.valid ?? "");
-    meta("engy", (v) => v.batchMeta?.engy ?? "");
-    meta("snr", (v) => v.batchMeta?.snr ?? "");
-    meta("shots", (v) => v.batchMeta?.shots ?? "");
-    meta("vld_mv", (v) => v.batchMeta?.vldMv ?? "");
+    meta("why", (v) => (v.final ? (WHY_TXT[v.final.why] || "") : ""));
+    /* 全图列沿用批次元数据（没有就留空）；局部图列直接取视图字段 */
+    const pick = (v, k) => (full.length ? (v.batchMeta?.[k] ?? "") : (v[k] ?? ""));
+    meta("valid_num", (v) => pick(v, "valid"));
+    meta("engy", (v) => pick(v, "engy"));
+    meta("snr", (v) => pick(v, "snr"));
+    meta("shots", (v) => pick(v, "shots"));
+    meta("vld_mv", (v) => pick(v, "vldMv"));
     meta("tdc_cm_per_bin", (v) => v.tdcCm);
-    meta("clipped_bins", (v) => v.clipped);
-    const axis = views.every((v) => v.tdcCm === views[0].tdcCm) ? views[0] : null;
-    for (let bin = 0; bin < 768; bin++) {
-      const m = axis?.points[bin].m;
-      const values = views.map((v) => {
-        const point = v.points[bin];
-        return point.m > MAX_M ? "" : point.clipped ? "CLIPPED" : point.val;
-      });
-      if (values.some((v) => v !== "")) rows.push([bin, m?.toFixed(4) ?? "", ...values]);
+    if (full.length) {
+      meta("clipped_bins", (v) => v.clipped);
+      const axis = views.every((v) => v.tdcCm === views[0].tdcCm) ? views[0] : null;
+      for (let bin = 0; bin < 768; bin++) {
+        const m = axis?.points[bin].m;
+        const values = views.map((v) => {
+          const point = v.points[bin];
+          return point.m > MAX_M ? "" : point.clipped ? "CLIPPED" : point.val;
+        });
+        if (values.some((v) => v !== "")) rows.push([bin, m?.toFixed(4) ?? "", ...values]);
+      }
     }
-    const local = views.map(decodeLocalForExport);
+    const local = views.map((v) => (v.batchMeta ? decodeLocalForExport(v)
+      : decodeLocalForExport({ batchMeta: { raw: v.raw, tdcCm: v.tdcCm, res: v.res, startDelay: v.startDelay } })));
     const localHeader = ["local_bin", "distance_m", ...views.map((v) => `frame_${v.frameNo}`)];
     rows.push([], localHeader);
     rows.push(["local_hist_hex", "", ...local.map((l) => l?.hex ?? "")]);
@@ -174,7 +181,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     link.click();
     const url = link.href;
     setTimeout(() => URL.revokeObjectURL?.(url), 1000);
-    feedback = `已导出 ${views.length} 列波形及同帧局部原始计数（CLIPPED 表示封顶）`;
+    feedback = `已导出 ${views.length} 列${full.length ? "全图" : "结算局部图"}（CLIPPED 表示封顶）`;
     render();
   });
 
