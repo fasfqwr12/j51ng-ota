@@ -180,6 +180,20 @@ test("导出：一帧一列，含 ENG/SNR 和封顶标记", async () => {
     assert.match(lines[local + 1], /^local_hist_hex,,0x[0-9a-f]{322},$/);
     assert.ok(lines.slice(local).includes("200,8.3276,0,"), "窗口内零计数；未收到局部图的帧留空");
     assert.ok(lines.slice(local).includes("213,8.8689,200,"), "局部计数不走全图压缩");
+
+    const low = finalPayload({ frame: 11, why: WHY.LOW_SNR, distCm: 0, softCm: 0, endPhase: 4, bins: [] });
+    low.fill(0, 28, 189);  // 采到了原始 161 B，但芯片没返回任一可解码窗口
+    tun.push(makeFrame(T.HIST_ACC, 1, 8, low));
+    tun.push(makeFrame(T.HIST_ACC, 1, 9, finalPayload({ frame: 12, why: WHY.NO_PEAK, distCm: 0, withRaw: false })));
+    assert.equal(tun.frames.get(11).final.why, WHY.LOW_SNR);
+    assert.equal(tun.frames.get(11).final.sample.points.length, 0, "不把空窗当零波形");
+    els.bdTunExport.click();
+    const mixed = csv.trim().split("\n");
+    assert.equal(mixed[0], "bin,distance_m,frame_9,frame_10,frame_11", "全图不能挡住失败帧原始数据，无包不编造列");
+    assert.ok(mixed.includes("kind,,full_0_30m,full_0_30m,final_window"));
+    assert.ok(mixed.includes("why,,,,SNR 低于跳线"));
+    assert.ok(mixed.find((s) => s.startsWith("local_hist_hex,")).endsWith("0x" + "00".repeat(161)));
+    assert.ok(mixed.includes("0,0.0000,CLIPPED,0,"), "没有收到的格留空，不补 0");
   } finally {
     globalThis.document = oldDoc; globalThis.setInterval = oldInt;
     globalThis.URL = oldURL; globalThis.Blob = oldBlob;

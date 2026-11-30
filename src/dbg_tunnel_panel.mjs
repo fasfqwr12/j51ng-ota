@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF, WHY } from "./dbg_tunnel.mjs?v=21";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY } from "./dbg_tunnel.mjs?v=23";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -17,22 +17,12 @@ export function previewMaxBuckets(samples, limit = 24) {
   });
 }
 
-/* 局部图以 161 B 原始载荷为准：保留窗口内的零计数；重叠格取最大，不做累加。 */
-function decodeLocalForExport({ batchMeta: batch }) {
+/* 画图与 CSV 共用接收端解码；没有可解码的点也保留原始字节。 */
+function decodeLocalForExport(batch) {
   const raw = batch?.raw;
-  if (raw?.length !== 161 || !Number.isFinite(batch.tdcCm) || batch.tdcCm <= 0) return null;
-  const step = (2 ** batch.res) * batch.tdcCm / 100, offset = batch.startDelay * 32 * batch.tdcCm / 100;
-  const bins = new Map();
-  for (let o = 1; o < raw.length; o += 32) {
-    const window = raw.subarray(o, o + 32);
-    if (!window.some(Boolean)) continue; // 全零记录无法区分真实零窗与空占位，只保留在原始 hex。
-    const start = (raw[o] << 8) | raw[o + 1];
-    for (let i = 0; i < 15; i++) {
-      const bin = (start + i) & 2047;
-      const val = (raw[o + 2 + 2 * i] << 8) | raw[o + 3 + 2 * i];
-      if (bin * step + offset <= MAX_M) bins.set(bin, Math.max(bins.get(bin) ?? 0, val));
-    }
-  }
+  if (raw?.length !== RAW161_BYTES) return null;
+  const step = batch.step, offset = batch.startDelay * 32 * batch.tdcCm / 100;
+  const bins = new Map(batch.points.filter((p) => p.m <= MAX_M).map((p) => [p.bin, p.val]));
   const hex = "0x" + Array.from(raw, (v) => v.toString(16).padStart(2, "0")).join("");
   return { bins, step, offset, hex };
 }
@@ -122,51 +112,61 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     command(true);
   }, 1200);
   histBtn?.addEventListener("click", async () => {
-    if (busy || deadline || !tunnel.state.active || tunnel.state.session !== session) return;
+    if (busy || deadline || !tunnel.state.active || tunnel.state.session !== session || !(tunnel.state.caps & CAP_HIST)) return;
     const stopping = !!capture;
     const id = stopping ? capture.id : (requestId = (requestId % 0x7ffd) + 1);
+    busy = true;
     feedback = stopping ? "正在关闭抓图…" : "抓图请求发送中…"; render();
     try {
       await sendFrame(DBG_TUN_APP, rawCommand(session, id, stopping));
       if (stopping) { capture = null; feedback = "已关闭抓图（接单常驻已取消）"; }
       else { capture = { id, until: Date.now() + 8000, ack: false }; feedback = "请求已发，等待主控接单…"; }
     } catch (e) { feedback = `抓图命令发送失败：${e.message}`; }
-    render();
+    finally { busy = false; render(); }
   });
 
-  /* 一列一帧波形：有收齐六段的全图就导全图；没有就退回结算包自带的局部图，照样能导。 */
+  /* 全图和局部图一起导出，同帧同段同批只留一份；缺失的格留空。 */
   $("bdTunExport")?.addEventListener("click", () => {
-    const full = fullViews();
-    const views = full.length ? full : collectViews();
-    if (!views.length) { feedback = "没有可导出的波形：全图和结算局部图都没收到"; render(); return; }
-    const rows = [["bin", "distance_m", ...views.map((v) => `frame_${v.frameNo}`)]];
+    const all = collectViews(), full = all.filter((v) => v.full30);
+    const key = (no, b) => `${no}:${b.phase}:${b.batch}`;
+    const has = new Set(full.filter((v) => v.batchMeta).map((v) => key(v.frameNo, v.batchMeta)));
+    const locals = all.filter((v) => {
+      if (!v.localOnly || v.raw?.length !== RAW161_BYTES) return false;
+      const k = key(v.frameNo, v);
+      if (has.has(k)) return false;
+      has.add(k); return true;
+    });
+    const views = full.concat(locals).sort((a, b) => a.frameNo - b.frameNo);
+    if (!views.length) { feedback = "还未收到可导出的波形；有结算记录不等于收到波形"; render(); return; }
+    const names = views.map((v) => {
+      const base = `frame_${v.frameNo}`;
+      if (!views.some((x) => x !== v && x.frameNo === v.frameNo)) return base;
+      return `${base}_${v.full30 ? "full" : `p${v.phase}_b${v.batch}`}`;
+    });
+    const rows = [["bin", "distance_m", ...names]];
     const meta = (name, get) => rows.push([name, "", ...views.map(get)]);
+    const pick = (v, k) => (v.full30 ? v.batchMeta?.[k] : v[k]) ?? "";
+    meta("kind", (v) => v.full30 ? "full_0_30m" : v.final ? "final_window" : "batch_window");
     meta("dist_m", (v) => v.distCm ? (v.distCm / 100).toFixed(2) : "");
-    meta("why", (v) => (v.final ? (WHY_TXT[v.final.why] || "") : ""));
-    /* 全图列沿用批次元数据（没有就留空）；局部图列直接取视图字段 */
-    const pick = (v, k) => (full.length ? (v.batchMeta?.[k] ?? "") : (v[k] ?? ""));
-    meta("valid_num", (v) => pick(v, "valid"));
-    meta("engy", (v) => pick(v, "engy"));
-    meta("snr", (v) => pick(v, "snr"));
-    meta("shots", (v) => pick(v, "shots"));
-    meta("vld_mv", (v) => pick(v, "vldMv"));
+    meta("why", (v) => v.final ? (WHY_TXT[v.final.why] || "") : "");
+    for (const [name, attr] of [["phase", "phase"], ["batch", "batch"], ["resolution", "res"],
+      ["start_delay", "startDelay"], ["valid_num", "valid"], ["engy", "engy"], ["snr", "snr"],
+      ["shots", "shots"], ["vld_mv", "vldMv"]]) meta(name, (v) => pick(v, attr));
     meta("tdc_cm_per_bin", (v) => v.tdcCm);
     if (full.length) {
-      meta("clipped_bins", (v) => v.clipped);
-      const axis = views.every((v) => v.tdcCm === views[0].tdcCm) ? views[0] : null;
+      meta("clipped_bins", (v) => v.clipped ?? "");
+      const axis = full.every((v) => v.tdcCm === full[0].tdcCm) ? full[0] : null;
       for (let bin = 0; bin < 768; bin++) {
         const m = axis?.points[bin].m;
         const values = views.map((v) => {
-          const point = v.points[bin];
-          return point.m > MAX_M ? "" : point.clipped ? "CLIPPED" : point.val;
+          const point = v.full30 ? v.points[bin] : null;
+          return !point || point.m > MAX_M ? "" : point.clipped ? "CLIPPED" : point.val;
         });
         if (values.some((v) => v !== "")) rows.push([bin, m?.toFixed(4) ?? "", ...values]);
       }
     }
-    const local = views.map((v) => (v.batchMeta ? decodeLocalForExport(v)
-      : decodeLocalForExport({ batchMeta: { raw: v.raw, tdcCm: v.tdcCm, res: v.res, startDelay: v.startDelay } })));
-    const localHeader = ["local_bin", "distance_m", ...views.map((v) => `frame_${v.frameNo}`)];
-    rows.push([], localHeader);
+    const local = views.map((v) => decodeLocalForExport(v.full30 ? v.batchMeta : v));
+    rows.push([], ["local_bin", "distance_m", ...names]);
     rows.push(["local_hist_hex", "", ...local.map((l) => l?.hex ?? "")]);
     const grid = local.find(Boolean);
     const commonGrid = grid && local.every((l) => !l || (l.step === grid.step && l.offset === grid.offset));
@@ -181,7 +181,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     link.click();
     const url = link.href;
     setTimeout(() => URL.revokeObjectURL?.(url), 1000);
-    feedback = `已导出 ${views.length} 列${full.length ? "全图" : "结算局部图"}（CLIPPED 表示封顶）`;
+    feedback = `已导出 ${views.length} 列波形（${full.length} 全图 / ${locals.length} 局部图）`;
     render();
   });
 
@@ -192,7 +192,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     render();
   });
 
-  const stageName = (s) => (s === 0 ? "S0" : s === 1 ? "S1" : "S2");
+  const stageName = (phase) => phase >= 3 && phase <= 5 ? `S${phase - 3}` : phase ? `阶段 ${phase}` : "—";
   /* 一帧最多一行：同帧重复结算只覆盖不追加。 */
   /* 结算原因只说事实：谁出的数、卡在哪一道门槛。 */
   const WHY_TXT = {
@@ -201,13 +201,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     [WHY.LIMIT]: "未判距·到上限", [WHY.FAULT]: "采集失败",
     [WHY.NO_SAMPLE]: "没取到样本", [WHY.OFFSET]: "补偿后为 0",
     [WHY.SOFT]: "软件峰出数", [WHY.NO_PEAK]: "过线·没找到峰位",
-    [WHY.TIMEOUT]: "全帧超时", [WHY.NO_LIB]: "过线·库没给距离",
+    [WHY.TIMEOUT]: "全帧超时", [WHY.NO_LIB]: "过线·库没给距离", [WHY.LOW_SNR]: "SNR 低于跳线",
   };
   const okWhY = (w) => w === WHY.LIB || w === WHY.FB2 || w === WHY.SOFT;
   const m2 = (cm) => (cm ? `${(cm / 100).toFixed(2)} m` : "—");
   /* 本帧的数值行：哪一段第几批、库与软件峰并排、判定 SNR 和两条线。 */
   function finalDetail(fn) {
-    const p = [`阶段 ${stageName(fn.endPhase || 0)}`];
+    const p = [`阶段 ${stageName(fn.endPhase)}`];
     if (fn.done && fn.plan) p.push(`第 ${fn.done}/${fn.plan} 批`);
     if (fn.distCm && fn.libCm && fn.softCm && fn.libCm === fn.distCm) {
       const d = (fn.softCm - fn.libCm) / 100;
@@ -305,7 +305,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       }
       if (f.final) { const v = finalView(f); if (v) out.push(v); }
       if (f.batches && f.batches.length) {
-        for (const b of f.batches) out.push({ frameNo: f.frameNo, ...b });
+        for (const b of f.batches) out.push({ frameNo: f.frameNo, ...b, localOnly: true });
       } else if (f.hist && f.hist.length && !f.histPpb) {
         const points = Array.from(f.hist, (val, bin) => ({ bin, val, m: bin }));
         const peak = points.reduce((a, b) => (b.val > a.val ? b : a), points[0]);
@@ -370,17 +370,19 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (!pts0 || !pts0.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
       const far = view?.points?.length ? Math.min(...view.points.map((q) => q.m)) : 0;
-      const msg = !view ? "等待完整全图（6 段），不显示局部图"
-        : view.points?.length ? `本帧回波在 30 m 以外（最近 ${far.toFixed(1)} m），图只画 0–30 m`
-        : "本帧没有采到波形";
+      const msg = !view ? "等待完整全图或单帧波形"
+        : view.points?.length ? `已收到的点在 30 m 以外（最近 ${far.toFixed(1)} m）`
+        : view.raw?.length === RAW161_BYTES ? "已收到 161 B，本批无可解码的窗口，仍可导出原始字节"
+        : "本帧未收到波形数据";
       ctx.fillText(msg, pad.l, H / 2);
-      hoverBox.textContent = view?.final ? msg : ""; lastDraw = null; return;
+      hoverBox.textContent = view?.final ? `${msg} · ${finalDetail(view.final)}` : msg; lastDraw = null; return;
     }
     const pts = pts0.map((q) => ({ from: q.m, peak: q.val, bin: q.bin, clipped: q.clipped }));
     if (hoverIdx < 0) {
       const fn = view.final;
-      const head = fn ? `#${view.frameNo} ${WHY_TXT[fn.why] || ""}` : `帧 #${view.frameNo} · 全图 0–30 m`;
-      hoverBox.textContent = `${head} · ${m2(view.distCm)} · ${pts.length} 格${view.localOnly ? "（只含本帧收到的那批窗口，空白＝没收到，不是 0）" : ""} · 计数为压缩近似值${fn ? ` · ${finalDetail(fn)}` : ""}${view.clipped ? ` · ${view.clipped} 格封顶` : ""}`;
+      const head = fn ? `#${view.frameNo} ${WHY_TXT[fn.why] || ""}` : `帧 #${view.frameNo}`;
+      const source = view.localOnly ? `图源 ${stageName(view.phase)} 第 ${view.batch} 批·原始计数（空白不是 0）` : "全图 0–30 m·压缩计数";
+      hoverBox.textContent = `${head} · ${m2(view.distCm)} · ${pts.length} 格 · ${source}${fn ? ` · ${finalDetail(fn)}` : ""}${view.clipped ? ` · ${view.clipped} 格封顶` : ""}`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
@@ -450,11 +452,12 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     if (capture) {
       const c = st.capture;
       if (!st.active) { feedback = "会话已结束，抓图关闭"; capture = null; }
-      else if (c?.id === capture.id) {
+      else if (c?.id === capture.id && c !== capture.lastState) {
+        capture.lastState = c;
         capture.ack = true;
         if (c.code === 3) { feedback = "抓图已停止"; capture = null; }
-        else if (c.code === 2) feedback = `本帧 #${c.frame} ${c.batches} 批已传完`;
-        else if (c.code === 1) feedback = "抓图中（常驻）：每批都会推整图，再点一次停止";
+        else if (c.code === 2) feedback = `本帧 #${c.frame} 已发送 ${c.batches} 批局部图`;
+        else if (c.code === 1) feedback = "主控已接单；接下来的测量会尝试上传逐批局部图，拥塞时让结算优先";
       } else if (!capture.ack && Date.now() >= capture.until) {
         feedback = "未收到主控接单，请确认 M 为逐批图版本";
         capture = null;
@@ -476,21 +479,28 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const byFrame = new Map(views.map((v) => [String(v.frameNo), v]));
     /* 一帧一行：出了数就写谁出的，没出就写卡在哪；与有没有收齐全图无关。 */
     const rows = [...tunnel.state.frames.values()]
-      .filter((f) => f.final || byFrame.has(String(f.frameNo)))
+      .filter((f) => f.final || byFrame.has(String(f.frameNo)) || ((st.caps & CAP_SWEEP_FINAL) && f.batches?.length))
       .sort((a, b) => b.frameNo - a.frameNo).slice(0, 50);
     if (autoFollow || !rows.some((f) => String(f.frameNo) === picked)) picked = rows[0] ? String(rows[0].frameNo) : "";
     if (tableEl) {
       tableEl.innerHTML = rows.map((f) => {
         const key = String(f.frameNo), selected = key === picked, fn = f.final;
         const cm = fn ? fn.distCm : (byFrame.get(key)?.distCm || 0);
-        const label = fn ? (WHY_TXT[fn.why] || "结算") : "全图 0–30 m";
+        const full = byFrame.has(key);
+        const label = fn ? (WHY_TXT[fn.why] || "结算") : full ? "全图 0–30 m" : "局部抓图·未收到结算";
         const tone = fn && okWhY(fn.why) ? "#127c3a" : "#b34700";
-        return `<div class="tunRow${selected ? " sel" : ""}" data-key="${key}" style="cursor:pointer;padding:3px 6px;${selected ? "background:#eef3ff;font-weight:600" : ""}"><b>#${key}</b> · <span style="color:${tone}">${label}</span> · ${cm ? m2(cm) : "未判距"}${fn && !fn.sample ? " · 无图" : ""}</div>`;
+        return `<div class="tunRow${selected ? " sel" : ""}" data-key="${key}" style="cursor:pointer;padding:3px 6px;${selected ? "background:#eef3ff;font-weight:600" : ""}"><b>#${key}</b> · <span style="color:${tone}">${label}</span> · ${cm ? m2(cm) : "未判距"}${fn && !fn.sample && !full && !f.batches?.length ? " · 未收到波形" : ""}</div>`;
       }).join("") || `<p class="hint">还没有结算记录：需要同一帧收齐 6 段或收到结算包。</p>`;
     }
     if (plotEl) {
       const fnv = tunnel.state.frames.get(Number(picked));
-      drawFigure(fnv?.final ? finalView(fnv) : byFrame.get(picked));
+      const local = fnv ? finalView(fnv) : null;
+      const raw = fnv?.batches?.findLast((b) => b.points.some((p) => p.m <= MAX_M)) ?? fnv?.batches?.at(-1);
+      const backup = raw && { ...raw, frameNo: fnv.frameNo, distCm: fnv.final?.distCm ?? raw.distCm,
+        final: fnv.final, localOnly: true };
+      const full = byFrame.get(picked);
+      drawFigure(local?.points.some((p) => p.m <= MAX_M) ? local : full ?? backup ?? local ??
+        (fnv?.final ? { final: fnv.final, points: [] } : null));
     }
   }
 
