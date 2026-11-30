@@ -201,9 +201,9 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     [WHY.LIMIT]: "未判距·到上限", [WHY.FAULT]: "采集失败",
     [WHY.NO_SAMPLE]: "没取到样本", [WHY.OFFSET]: "补偿后为 0",
     [WHY.SOFT]: "软件峰出数", [WHY.NO_PEAK]: "过线·没找到峰位",
-    [WHY.TIMEOUT]: "全帧超时", [WHY.NO_LIB]: "过线·库没给距离", [WHY.LOW_SNR]: "SNR 低于跳线",
+    [WHY.TIMEOUT]: "全帧超时", [WHY.NO_LIB]: "过线·库没给距离", [WHY.LOW_SNR]: "SNR 低于跳线", [WHY.GRAPH]: "图峰兜底",
   };
-  const okWhY = (w) => w === WHY.LIB || w === WHY.FB2 || w === WHY.SOFT;
+  const okWhY = (w) => w === WHY.LIB || w === WHY.FB2 || w === WHY.SOFT || w === WHY.GRAPH;
   const m2 = (cm) => (cm ? `${(cm / 100).toFixed(2)} m` : "—");
   /* 本帧的数值行：哪一段第几批、库与软件峰并排、判定 SNR 和两条线。 */
   function finalDetail(fn) {
@@ -219,6 +219,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
     if (fn.snr || fn.gate) p.push(`SNR ${fn.snr}${fn.gate || fn.jumpGate ? ` / 门槛 ${fn.gate}${fn.jumpGate !== undefined ? `·${fn.jumpGate}` : ""}` : ""}`);
     if (fn.flags & 0x08) p.push(`峰位 ${fn.peakRaw}${fn.peakVal ? `·${fn.peakVal}` : ""}`);
+    if (fn.why === WHY.GRAPH) p.push(`图峰 SNR ${fn.peakVal}`);
     if (fn.ms) p.push(`${fn.ms} ms`);
     return p.join(" · ");
   }

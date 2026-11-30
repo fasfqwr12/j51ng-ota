@@ -430,6 +430,16 @@ test("结算包：一帧一条，带本批原图，没收到的格不补零", ()
   assert.ok(!bins.includes(7) && !bins.includes(2047), "没收到的格不补零");
 });
 
+test("结算包：w=15 图峰兜底要能解析，不能当未知原因丢掉", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 192, 8, CAP_SWEEP_FINAL | CAP_HIST, 2)));
+  tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 31, why: WHY.GRAPH, distCm: 965, softCm: 965, peakRaw: 224, peakVal: 26 })));
+  const f = tun.state.frames.get(31);
+  assert.equal(f.final.why, WHY.GRAPH);
+  assert.equal(f.final.distCm, 965);
+  assert.ok(f.final.sample, "图峰兜底也要带样本");
+});
+
 test("结算包：没有波形时 sample 为空，也不拿上一帧顶替", () => {
   const tun = createTunnel();
   tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 128, 8, CAP_SWEEP_FINAL, 2)));

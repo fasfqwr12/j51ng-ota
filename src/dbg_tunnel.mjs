@@ -27,7 +27,7 @@ export const MF = {
 
 export const CAP_SWEEP_FINAL = 0x08, FINAL_BYTES = 34;
 export const WHY = { LIB: 1, FB2: 2, LOW_RAW: 3, SHAPE: 4, LOW_LIB: 5, LIMIT: 6, FAULT: 7, NO_SAMPLE: 8, OFFSET: 9,
-  SOFT: 10, NO_PEAK: 11, TIMEOUT: 12, NO_LIB: 13, LOW_SNR: 14 };
+  SOFT: 10, NO_PEAK: 11, TIMEOUT: 12, NO_LIB: 13, LOW_SNR: 14, GRAPH: 15 };
 export const FINAL_ID = 1;
 const MEAS_BYTES = 22, BATCH_HEADER = 2 + HB_BYTES;
 
@@ -260,7 +260,7 @@ export function createTunnel() {
         if ((fid === FINAL_ID || fid === 0) && (withRaw || plen === BATCH_HEADER + FINAL_BYTES)) {
           if (Date.now() <= suppressUntil || (state.active && state.session !== session)) break;
           const o = plen - FINAL_BYTES, why = p[o];
-          if (why < WHY.LIB || why > (fid === FINAL_ID ? WHY.LOW_SNR : WHY.NO_LIB)) break;
+          if (why < WHY.LIB || why > (fid === FINAL_ID ? WHY.GRAPH : WHY.NO_LIB)) break;
           state.active = true; state.session = session; state.caps |= CAP_SWEEP_FINAL;
           const g = frameOf(no);
           const sample = withRaw ? decodeBatch(v, p.slice(BATCH_HEADER, o)) : null;
