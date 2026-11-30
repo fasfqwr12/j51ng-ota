@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF } from "./dbg_tunnel.mjs?v=20";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, MF, WHY } from "./dbg_tunnel.mjs?v=21";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -186,6 +186,29 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   });
 
   const stageName = (s) => (s === 0 ? "S0" : s === 1 ? "S1" : "S2");
+  /* 一帧最多一行：同帧重复结算只覆盖不追加。 */
+  /* 结算原因只说事实：谁出的数、卡在哪一道门槛。 */
+  const WHY_TXT = {
+    [WHY.LIB]: "库判距", [WHY.FB2]: "S2 软件兜底", [WHY.LOW_RAW]: "有候选·SNR 不足",
+    [WHY.SHAPE]: "有候选·峰形不合格", [WHY.LOW_LIB]: "库有峰·SNR 不足",
+    [WHY.LIMIT]: "未判距·到上限", [WHY.FAULT]: "采集失败",
+    [WHY.NO_SAMPLE]: "没取到样本", [WHY.OFFSET]: "补偿后为 0",
+  };
+  const okWhY = (w) => w === WHY.LIB || w === WHY.FB2;
+  const m2 = (cm) => (cm ? `${(cm / 100).toFixed(2)} m` : "—");
+  /* 本帧的数值行：距离、峰值 bin、SNR/门槛、软件净能量与形状分。 */
+  function finalDetail(fn) {
+    const p = [`阶段 ${stageName(fn.endPhase || 0)}`];
+    if (fn.peakBin) p.push(`bin ${fn.peakBin}`);
+    if (fn.snr || fn.gate) p.push(`SNR ${fn.snr}${fn.gate ? `/${fn.gate}` : ""}`);
+    if (fn.net) p.push(`净 ${fn.net}`);
+    if (fn.q100) p.push(`q ${fn.q100}`);
+    if (fn.s1Gate) p.push(`S${fn.s1Gate === 1 ? "1 第2批" : "1 第4批"} ${fn.s1Snr}<${fn.s1Min} 提前跳段`);
+    if (fn.distCm && fn.softCm && fn.why === WHY.LIB) p.push(`库 ${m2(fn.distCm)} · 软件 ${m2(fn.softCm)} · 差 ${(fn.softCm - fn.distCm) / 100 >= 0 ? "+" : ""}${((fn.softCm - fn.distCm) / 100).toFixed(2)} m`);
+    else if (fn.softCm && !fn.distCm) p.push(`候选 ${m2(fn.softCm)}`);
+    if (fn.ms) p.push(`${fn.ms} ms`);
+    return p.join(" · ");
+  }
   const cm = (v) => (v ? (v / 100).toFixed(2) + " m" : "—");
   const BLOCKS = "▁▂▃▄▅▆▇█";
   const spark = (bins) => {
@@ -208,6 +231,15 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   let picked = "";                  /* "帧号:批号"，默认跟最新一批 */
   const keyOf = (v) => String(v.frameNo);
   const fullViews = () => collectViews().filter((v) => v.full30);
+  /* 结算行优先：这一帧到底出了什么、卡在哪。没有结算包才回退旧的全图行。 */
+  function finalView(f) {
+    const s = f.final && f.final.sample;
+    if (!s) return null;
+    return { frameNo: f.frameNo, batch: s.batch, phase: s.phase, res: s.res, startDelay: s.startDelay,
+      tdcCm: s.tdcCm, step: s.step, shots: s.shots, addedShots: s.addedShots, valid: s.valid,
+      distCm: f.final.distCm, engy: s.engy, snr: s.snr, vldMv: s.vldMv, raw: s.raw, points: s.points,
+      peakBin: s.peakBin, peakVal: s.peakVal, peakM: s.peakM, sum: s.sum, localOnly: true, final: f.final };
+  }
 
   /* 左栏一行 = 一个批次的整图；旧版 161 B 单图也兼容成一条 */
   function collectViews() {
@@ -258,6 +290,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
           peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
           sum: points.reduce((a, q) => a + q.val, 0) });
       }
+      if (f.final) { const v = finalView(f); if (v) out.push(v); }
       if (f.batches && f.batches.length) {
         for (const b of f.batches) out.push({ frameNo: f.frameNo, ...b });
       } else if (f.hist && f.hist.length && !f.histPpb) {
@@ -298,9 +331,12 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const r = cv.getBoundingClientRect();
       const x = (e.clientX - r.left) * (lastDraw.width / r.width);
       const d = lastDraw;
-      const idx = Math.max(0, Math.min(d.pts.length - 1, Math.floor((x - d.pad.l) / d.bw)));
+      const dist = Math.max(0, Math.min(MAX_M, (x - d.pad.l) / (d.plotW / MAX_M)));
+      let idx = 0;
+      d.pts.forEach((q, i) => { if (Math.abs(q.from - dist) < Math.abs(d.pts[idx].from - dist)) idx = i; });
       drawFigure(d.view, idx);
-      hoverBox.textContent = `${d.pts[idx].from.toFixed(2)} m · bin ${d.pts[idx].bin} · ${d.pts[idx].clipped ? "计数封顶（真实值未知）" : `近似计数 ${d.pts[idx].peak}`}`;
+      const q = d.pts[idx];
+      hoverBox.textContent = `${q.from.toFixed(2)} m · bin ${q.bin} · ${q.clipped ? "计数封顶（真实值未知）" : `近似计数 ${q.peak}`}`;
     });
     cv.addEventListener("mouseleave", () => { if (lastDraw) drawFigure(lastDraw.view, -1); });
     return true;
@@ -320,19 +356,24 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const pts0 = view?.points.filter((q) => q.m <= MAX_M);
     if (!pts0 || !pts0.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
-      ctx.fillText("等待完整全图（6 段），不显示局部图", pad.l, H / 2);
-      hoverBox.textContent = ""; lastDraw = null; return;
+      const far = view?.points?.length ? Math.min(...view.points.map((q) => q.m)) : 0;
+      const msg = !view ? "等待完整全图（6 段），不显示局部图"
+        : view.points?.length ? `本帧回波在 30 m 以外（最近 ${far.toFixed(1)} m），图只画 0–30 m`
+        : "本帧没有采到波形";
+      ctx.fillText(msg, pad.l, H / 2);
+      hoverBox.textContent = view?.final ? msg : ""; lastDraw = null; return;
     }
     const pts = pts0.map((q) => ({ from: q.m, peak: q.val, bin: q.bin, clipped: q.clipped }));
     if (hoverIdx < 0) {
-      const dist = view.distCm ? `${(view.distCm / 100).toFixed(2)} m` : "没解出";
-      hoverBox.textContent = `帧 #${view.frameNo} · 0–30 m · ${pts.length} 格 · 计数为压缩近似值 · 芯片判距 ${dist} · ENG ${view.batchMeta?.engy ?? "未收到"} · SNR ${view.batchMeta?.snr ?? "未收到"}${view.clipped ? ` · ${view.clipped} 格封顶，峰高不可用` : ""}`;
+      const fn = view.final;
+      const head = fn ? `#${view.frameNo} ${WHY_TXT[fn.why] || ""}` : `帧 #${view.frameNo} · 全图 0–30 m`;
+      hoverBox.textContent = `${head} · ${m2(view.distCm)} · ${pts.length} 格${view.localOnly ? "（只含本帧收到的那批窗口，空白＝没收到，不是 0）" : ""} · 计数为压缩近似值${fn ? ` · ${finalDetail(fn)}` : ""}${view.clipped ? ` · ${view.clipped} 格封顶` : ""}`;
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
-    const bw = plotW * view.tdcCm / 100 / MAX_M;
+    const bw = Math.max(1, plotW * (view.step || view.tdcCm / 100) / MAX_M);
     const xAt = (m) => pad.l + m / MAX_M * plotW;
-    const X = (i) => xAt(pts[i].from);
+    const X = (m) => xAt(m);
     const Y = (v) => pad.t + plotH - (v / top) * plotH;
     ctx.strokeStyle = "#e8eef5"; ctx.fillStyle = "#8ea1b5"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
     for (let g = 0; g <= 4; g++) {
@@ -344,10 +385,12 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     grad.addColorStop(0, "rgba(59,101,200,.95)");
     grad.addColorStop(1, "rgba(59,101,200,.35)");
     let hi = 0; pts.forEach((p, i) => { if (p.peak > pts[hi].peak) hi = i; });
+    /* 按真实距离落柱：局部窗口之间有缺口就直接留空，绝不补零连成一片。 */
     pts.forEach((p, i) => {
-      const y = Y(p.peak);
+      const x = X(p.from), y = Y(p.peak);
+      if (x > xAt(MAX_M)) return;
       ctx.fillStyle = i === hi ? "rgba(217,83,79,.9)" : grad;
-      ctx.fillRect(X(i), y, Math.min(bw, xAt(MAX_M) - X(i)), H - pad.b - y);
+      ctx.fillRect(x, y, Math.min(bw, W - pad.r - x), H - pad.b - y);
     });
     ctx.strokeStyle = "#c9d6e3"; ctx.beginPath();
     ctx.moveTo(pad.l, H - pad.b); ctx.lineTo(W - pad.r, H - pad.b); ctx.stroke();
@@ -359,7 +402,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
       ctx.fillText(String(m), Math.min(x - 4, W - pad.r - 12), H - pad.b + 17);
     }
-    const px = X(hi) + bw / 2;
+    const px = X(pts[hi].from) + bw / 2;
     ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
     ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = "rgba(217,83,79,.92)";
@@ -374,7 +417,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.fillStyle = "#6b7f94"; ctx.font = "11px sans-serif"; ctx.textAlign = "right";
     ctx.fillText("距离 (m)", W - 6, H - 3);
     ctx.textAlign = "left"; ctx.fillText("计数", 4, 11); ctx.textAlign = "left";
-    lastDraw = { view, pts, bw, pad, width: W, hoverIdx };
+    lastDraw = { view, pts, bw, pad, width: W, plotW, hoverIdx };
   }
 
   function render() {
@@ -406,7 +449,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
     updateButtons();
     const message = feedback || (st.active && st.session === session
-      ? `调试中 · 会话 0x${st.session.toString(16)} · 收到 ${collectViews().length} 批 · 丢 ${st.drops} B${st.caps & CAP_HIST ? "" : " · 当前 M 不支持逐批图"}${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
+      ? `调试中 · 会话 0x${st.session.toString(16)} · 收到 ${collectViews().length} 批 · 丢 ${st.drops} B${st.caps & 0x08 ? "" : " · 当前 M 不是结算监测版"}${st.finalDrops ? ` · 结算包丢弃 ${st.finalDrops}` : ""}${st.badFrames ? ` · 坏帧 ${st.badFrames}` : ""}`
       : (st.ready && st.session === session ? "会话已结束" : "空闲（未进入调试）"));
     if (disableChanged || status.textContent !== message) status.textContent = message;
 
@@ -416,16 +459,26 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
 
     if (!changed("data")) return;
-    const views = fullViews().reverse();
-    if (autoFollow || !views.some((v) => keyOf(v) === picked)) picked = views[0] ? keyOf(views[0]) : "";
+    const views = fullViews();
+    const byFrame = new Map(views.map((v) => [String(v.frameNo), v]));
+    /* 一帧一行：出了数就写谁出的，没出就写卡在哪；与有没有收齐全图无关。 */
+    const rows = [...tunnel.state.frames.values()]
+      .filter((f) => f.final || byFrame.has(String(f.frameNo)))
+      .sort((a, b) => b.frameNo - a.frameNo).slice(0, 50);
+    if (autoFollow || !rows.some((f) => String(f.frameNo) === picked)) picked = rows[0] ? String(rows[0].frameNo) : "";
     if (tableEl) {
-      tableEl.innerHTML = views.map((v) => {
-        const selected = keyOf(v) === picked;
-        const dist = v.distCm ? `${(v.distCm / 100).toFixed(2)} m` : "未判距";
-        return `<div class="tunRow${selected ? " sel" : ""}" data-key="${keyOf(v)}" style="cursor:pointer;padding:3px 6px;${selected ? "background:#eef3ff;font-weight:600" : ""}"><b>#${v.frameNo}</b> · 全图 0–30 m · ${dist}</div>`;
-      }).join("") || `<p class="hint">还没有完整全图：需要同一帧收齐 6 段。</p>`;
+      tableEl.innerHTML = rows.map((f) => {
+        const key = String(f.frameNo), selected = key === picked, fn = f.final;
+        const cm = fn ? fn.distCm : (byFrame.get(key)?.distCm || 0);
+        const label = fn ? (WHY_TXT[fn.why] || "结算") : "全图 0–30 m";
+        const tone = fn && okWhY(fn.why) ? "#127c3a" : "#b34700";
+        return `<div class="tunRow${selected ? " sel" : ""}" data-key="${key}" style="cursor:pointer;padding:3px 6px;${selected ? "background:#eef3ff;font-weight:600" : ""}"><b>#${key}</b> · <span style="color:${tone}">${label}</span> · ${cm ? m2(cm) : "未判距"}${fn && !fn.sample ? " · 无图" : ""}</div>`;
+      }).join("") || `<p class="hint">还没有结算记录：需要同一帧收齐 6 段或收到结算包。</p>`;
     }
-    if (plotEl) drawFigure(views.find((v) => keyOf(v) === picked));
+    if (plotEl) {
+      const fnv = tunnel.state.frames.get(Number(picked));
+      drawFigure(fnv?.final ? finalView(fnv) : byFrame.get(picked));
+    }
   }
 
   let autoFollow = true;

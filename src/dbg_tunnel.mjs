@@ -25,7 +25,37 @@ export const MF = {
   REJECTED: 0x08, HIT: 0x10, SAT: 0x20,
 };
 
-const MEAS_BYTES = 22;
+export const CAP_SWEEP_FINAL = 0x08, FINAL_BYTES = 34;
+export const WHY = { LIB: 1, FB2: 2, LOW_RAW: 3, SHAPE: 4, LOW_LIB: 5, LIMIT: 6, FAULT: 7, NO_SAMPLE: 8, OFFSET: 9 };
+const MEAS_BYTES = 22, BATCH_HEADER = 2 + HB_BYTES;
+
+/** 一批 161 B 局部原图 → 实际收到的点。重叠窗取最大，没收到的 bin 不补零。 */
+export function decodeBatch(view, raw) {
+  const res = view.getUint8(6), startDelay = view.getUint16(7, true);
+  const tdcCm = view.getFloat32(9, true);
+  const step = (2 ** res) * tdcCm / 100, offset = startDelay * 32 * tdcCm / 100;
+  const pts = new Map();
+  if (res <= 7 && Number.isFinite(step) && step > 0) {
+    for (let o = 1; o + 2 <= raw.length; o += 32) {
+      const loc = (raw[o] << 8) | raw[o + 1];
+      if (loc >= 2048 || !raw.subarray(o, Math.min(o + 33, raw.length)).some(Boolean)) continue;
+      for (let i = 0; i < 15 && o + 4 + 2 * i <= raw.length; i++) {
+        const v = (raw[o + 2 + 2 * i] << 8) | raw[o + 3 + 2 * i];
+        pts.set((loc + i) & 2047, Math.max(v, pts.get((loc + i) & 2047) ?? 0));
+      }
+    }
+  }
+  const points = [...pts].map(([bin, val]) => ({ bin, val, m: bin * step + offset })).sort((a, b) => a.bin - b.bin);
+  const peak = points.reduce((a, b) => (b.val > a.val ? b : a), { bin: 0, val: 0, m: 0 });
+  return {
+    batch: view.getUint8(4), phase: view.getUint8(5), res, startDelay, tdcCm, step,
+    shots: view.getUint16(13, true), addedShots: view.getUint16(15, true),
+    valid: view.getUint8(17), distCm: view.getUint32(18, true),
+    engy: view.getUint16(22, true), snr: view.getUint16(24, true),
+    vldMv: view.getUint16(26, true), raw, points,
+    peakBin: peak.bin, peakVal: peak.val, peakM: peak.m, sum: points.reduce((a, p) => a + p.val, 0),
+  };
+}
 
 function crc16(buf, start, len) {
   let crc = 0xffff;
@@ -71,9 +101,9 @@ function decodeMeas(p) {
   };
 }
 
-const textDecoder = (() => {
+function makeTextDecoder() {
   try { return new TextDecoder("gb18030"); } catch { return new TextDecoder("utf-8"); }
-})();
+}
 
 /**
  * 收字节 → 拆帧 → 按测距帧号归并。
@@ -84,16 +114,19 @@ export function createTunnel() {
   let buf = new Uint8Array(0);
   const frames = new Map();       /* frameNo → {frameNo, records[], text, hist} */
   const log = [];                 /* 全局文本行 */
+  let textDecoder = makeTextDecoder(), textRemainder = "";
+  const resetText = () => { textDecoder = makeTextDecoder(); textRemainder = ""; };
+  const logLine = (line) => { log.push(line); if (log.length > 400) log.shift(); updates.log++; };
   let suppressUntil = 0;          /* 手动退出后这段时间不再"认领"设备的会话 */
   const state = {
     session: 0, ready: false, active: false, drops: 0, pending: 0,
-    badFrames: 0, lastAlive: null, lastFrame: 0, caps: 0, capture: null, frames,
+    badFrames: 0, finalDrops: 0, lastAlive: null, lastFrame: 0, caps: 0, capture: null, frames,
   };
 
   /* 容量：有图的留 50 发；不带图的只在最末尾留 3 发，给在途的图一个落脚机会，
    * 再往后就丢——左栏只剩真正有图的帧。 */
   const KEEP_IMG = 50, KEEP_PLAIN = 3;   /* 不带图的只留最近 3 发（等在途的图落地），其余直接丢 */
-  const hasData = (f) => !!(f.hist || (f.batches && f.batches.length));
+  const hasData = (f) => !!(f.final || f.hist || (f.batches && f.batches.length));
   function trim() {
     const img = [...frames.values()].filter(hasData);
     if (img.length > KEEP_IMG) for (const f of img.slice(0, img.length - KEEP_IMG)) frames.delete(f.frameNo);
@@ -121,6 +154,9 @@ export function createTunnel() {
     updates.status++;
     switch (type) {
       case T.READY:
+        if (state.session && state.session !== session) { frames.clear(); updates.data++; }  /* 换会话：旧帧不能留给新会话 */
+        resetText();
+        state.finalDrops = 0;
         state.ready = true; state.active = true;
         state.session = session;
         state.caps = p[4] || 0;
@@ -131,6 +167,7 @@ export function createTunnel() {
       case T.ALIVE:
         state.pending = (p[0] | (p[1] << 8));
         state.drops = (p[2] | (p[3] << 8));
+        if ((state.caps & CAP_SWEEP_FINAL) && plen >= 6) state.finalDrops = p[4] | (p[5] << 8);
         state.lastAlive = Date.now();
         /* 页面刷新后主控可能还在调试会话里：谁在发帧就认谁的会话，界面自动复活。 */
         if (Date.now() > suppressUntil && (!state.active || !state.session)) {
@@ -147,13 +184,11 @@ export function createTunnel() {
         }
         break;
       case T.TEXT: {
-        const s = textDecoder.decode(p).replace(/\r/g, "").replace(/\n$/, "");
-        if (s) {
-          updates.log++;
-          log.push(s);
-          if (log.length > 400) log.shift();
-          // TEXT has no frame ID; keep it in the session log.
-        }
+        /* 分片可能切在一个字符或一行中间：按流解码，拼够整行再落日志。 */
+        const text = (textRemainder + textDecoder.decode(p, { stream: true })).replace(/\r/g, "");
+        const lines = text.split("\n");
+        textRemainder = lines.pop().slice(-512);
+        for (const line of lines) if (line) logLine(line);
         break;
       }
       case T.HIST_DS: {
@@ -194,6 +229,7 @@ export function createTunnel() {
         }
         g.histLen = g.hist.length;
         g.histKind = "ds";
+        trim();
         if (plen === 140) {
           updates.log++;
           log.push(`[全图] 帧#${no} ${g.hist.length} 点 · 每点 ${g.histPpb} bin · RES${g.histRes} · 峰 bin${g.histPeak}(${(g.histPeak * Math.pow(2, g.histRes) * g.histTdc / 100).toFixed(2)} m)`);
@@ -213,40 +249,33 @@ export function createTunnel() {
         break;
       }
       case T.HIST_ACC: {
-        /* 一批一条：请求号(2) + 参数(26) + 原始 161 B。
-         * 161 B = 1 B 头 + 5 段 × (bin1_loc(2,大端) + 15 × u16 大端)。
-         * 绝对 bin = (bin1_loc + i) & 2047；米 = (bin<<res + start_delay*32) * tdc_cm / 100。 */
-        if (!state.active || !(state.caps & CAP_HIST) || plen !== ACC_BYTES) break;
-        const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
-        const frameNo = view.getUint16(2, true);
-        const res = view.getUint8(6), startDelay = view.getUint16(7, true);
-        const tdcCm = view.getFloat32(9, true);
-        const raw = p.slice(2 + HB_BYTES);
-        const pts = new Map();
-        for (let k = 0; k < 5; k++) {
-          const o = 1 + 32 * k;
-          const loc = (raw[o] << 8) | raw[o + 1];
-          for (let i = 0; i < 15; i++) {
-            const v = (raw[o + 2 + 2 * i] << 8) | raw[o + 3 + 2 * i];
-            const bin = (loc + i) & 2047;
-            if (v > (pts.get(bin) || 0)) pts.set(bin, v);
-          }
+        if (plen < BATCH_HEADER) break;
+        const v = new DataView(p.buffer, p.byteOffset, p.byteLength);
+        const no = v.getUint16(2, true);
+        const withRaw = plen === ACC_BYTES + FINAL_BYTES;
+        /* 结算包：id=0。带图 223 B / 不带图 62 B。图只属于本帧最后成功的那一批。 */
+        if (v.getUint16(0, true) === 0 && (withRaw || plen === BATCH_HEADER + FINAL_BYTES)) {
+          if (Date.now() <= suppressUntil || (state.active && state.session !== session)) break;
+          const o = plen - FINAL_BYTES, why = p[o];
+          if (why < WHY.LIB || why > WHY.OFFSET) break;
+          state.active = true; state.session = session; state.caps |= CAP_SWEEP_FINAL;
+          const g = frameOf(no);
+          g.final = {
+            why, endPhase: p[o + 1], s1Gate: p[o + 2], stageMask: p[o + 3],
+            gate: v.getUint16(o + 4, true), peakBin: v.getUint16(o + 6, true),
+            ms: v.getUint16(o + 8, true), s1Snr: v.getUint16(o + 10, true),
+            snr: v.getUint16(o + 12, true), engy: v.getUint16(o + 14, true), s1Min: v.getUint16(o + 16, true),
+            distCm: v.getUint32(o + 18, true), softCm: v.getUint32(o + 22, true),
+            net: v.getUint32(o + 26, true), q100: v.getUint32(o + 30, true),
+            sample: withRaw ? decodeBatch(v, p.slice(BATCH_HEADER, o)) : null,
+          };
+          trim();
+          updates.data++;
+          break;
         }
-        const points = [...pts.entries()].map(([bin, val]) => ({
-          bin, val, m: (bin * (1 << res) + startDelay * 32) * tdcCm / 100,
-        })).sort((a, b) => a.m - b.m);
-        const peak = points.reduce((a, b) => (b.val > a.val ? b : a), { bin: 0, val: 0, m: 0 });
-        const g = frameOf(frameNo);
-        g.batches = g.batches || [];
-        g.batches.push({
-          batch: view.getUint8(4), phase: view.getUint8(5), res, startDelay, tdcCm,
-          shots: view.getUint16(13, true), addedShots: view.getUint16(15, true),
-          valid: view.getUint8(17), distCm: view.getUint32(18, true),
-          engy: view.getUint16(22, true), snr: view.getUint16(24, true),
-          vldMv: view.getUint16(26, true),
-          raw, points, peakBin: peak.bin, peakVal: peak.val, peakM: peak.m,
-          sum: points.reduce((a, q) => a + q.val, 0),
-        });
+        if (!state.active || !(state.caps & CAP_HIST) || plen !== ACC_BYTES) break;
+        const g = frameOf(no);
+        (g.batches || (g.batches = [])).push(decodeBatch(v, p.slice(BATCH_HEADER)));
         trim();
         updates.data++;
         break;
@@ -297,21 +326,21 @@ export function createTunnel() {
 
   /* 设备重启/掉线：一段时间没有任何帧就认为会话已失效，避免界面卡在"调试中"。 */
   function markStale() {
-    state.active = false; state.ready = false; state.capture = null;
+    state.active = false; state.ready = false; state.capture = null; resetText();
   }
 
   /* 手动退出：本地立即视为断开，10 s 内不自动接回（设备自己 5 s 空闲就会退出）。 */
   function markClosed() {
     suppressUntil = Date.now() + 10000;
-    state.active = false; state.ready = false; state.capture = null;
+    state.active = false; state.ready = false; state.capture = null; resetText();
   }
 
   function reset() {
     updates.status++; updates.log++; updates.data++;
     buf = new Uint8Array(0);
-    frames.clear(); log.length = 0;
+    frames.clear(); log.length = 0; resetText();
     state.session = 0; state.ready = false; state.active = false;
-    state.drops = 0; state.pending = 0; state.badFrames = 0;
+    state.drops = 0; state.pending = 0; state.badFrames = 0; state.finalDrops = 0;
     state.caps = 0; state.capture = null;
   }
 

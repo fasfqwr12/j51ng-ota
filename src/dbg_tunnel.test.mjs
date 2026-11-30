@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { T, MF, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP, CAP_HIST } from "./dbg_tunnel.mjs";
+import { T, MF, WHY, CAP_SWEEP_FINAL, FINAL_BYTES, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP, CAP_HIST } from "./dbg_tunnel.mjs";
 
 /* 造一条 MEAS 记录载荷（22 B 小端，和固件 dbg_meas_rec_t 一致） */
 function measPayload({ frameNo = 1, stage = 0, batch = 1, shots = 128, dist = 0, engy = 0, snr = 0, flags = 0, stop = 2, bins = new Array(8).fill(0) }) {
@@ -355,4 +355,89 @@ test("面板只画收齐六段的 0–30 m 图，不回退到 128 点或局部�
     render();
     assert.match(labels.at(-1), /等待完整全图/);
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldI; globalThis.window = oldWin; }
+});
+
+/* 结算包：id=0 + 28 B 批头 + 161 B 本批原图 + 34 B 结算。 */
+function finalPayload({ frame = 12, why = WHY.FB2, distCm = 932, softCm = 932, peakBin = 7, snr = 309, gate = 250,
+  net = 2199, q100 = 212834, ms = 612, endPhase = 5, withRaw = true, bins = [[7, 500]] }) {
+  const head = 28, tail = withRaw ? FINAL_BYTES : FINAL_BYTES;
+  const p = new Uint8Array(head + (withRaw ? 161 : 0) + tail);
+  const v = new DataView(p.buffer);
+  v.setUint16(0, 0, true);
+  v.setUint16(2, frame, true);      /* 批头里的帧号 */
+  v.setUint8(4, 52); v.setUint8(5, endPhase);
+  v.setUint8(6, 5); v.setUint16(7, 0, true); v.setFloat32(9, 133.24, true);  /* RES5 */
+  v.setUint16(13, 128, true); v.setUint16(15, 6656, true);
+  v.setUint8(17, 0); v.setUint32(18, 0, true);
+  v.setUint16(22, 0, true); v.setUint16(24, snr, true); v.setUint16(26, 36000, true);
+  if (withRaw) {
+    p[head + 1] = 0x00; p[head + 2] = 0xF8;      /* bin1_loc = 248 */
+    for (const [bin, val] of bins) {
+      const i = bin - 248;
+      p[head + 3 + 2 * i] = val >> 8; p[head + 4 + 2 * i] = val & 0xff;
+    }
+  }
+  const o = p.length - FINAL_BYTES;
+  v.setUint8(o, why); v.setUint8(o + 1, endPhase); v.setUint8(o + 2, 1); v.setUint8(o + 3, 0x05);
+  v.setUint16(o + 4, gate, true); v.setUint16(o + 6, peakBin, true); v.setUint16(o + 8, ms, true);
+  v.setUint16(o + 10, 120, true); v.setUint16(o + 12, snr, true); v.setUint16(o + 14, 0, true);
+  v.setUint16(o + 16, 15, true);
+  v.setUint32(o + 18, distCm, true); v.setUint32(o + 22, softCm, true);
+  v.setUint32(o + 26, net, true); v.setUint32(o + 30, q100, true);
+  return p;
+}
+
+test("结算包：一帧一条，带本批原图，没收到的格不补零", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 128, 8, CAP_SWEEP_FINAL, 2)));
+  tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 12, peakBin: 250, bins: [[250, 500], [252, 40]] })));
+  const f = tun.state.frames.get(12);
+  assert.equal(f.final.why, WHY.FB2);
+  assert.equal(f.final.distCm, 932);
+  assert.equal(f.final.snr, 309);
+  assert.equal(f.final.gate, 250);
+  assert.equal(f.final.q100, 212834);
+  assert.ok(f.final.sample, "带 161 B 时有波形");
+  const bins = f.final.sample.points.map((p) => p.bin);
+  assert.deepEqual(bins, Array.from({ length: 15 }, (_, i) => 248 + i), "只出现真正收到的那一个窗口");
+  const at = (b) => f.final.sample.points.find((p) => p.bin === b).val;
+  assert.equal(at(250), 500); assert.equal(at(252), 40);
+  assert.equal(f.final.sample.points.filter((p) => p.val === 0).length, 13, "窗口内的 0 是真实计数，保留");
+  assert.ok(!bins.includes(7) && !bins.includes(2047), "没收到的格不补零");
+});
+
+test("结算包：没有波形时 sample 为空，也不拿上一帧顶替", () => {
+  const tun = createTunnel();
+  tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 128, 8, CAP_SWEEP_FINAL, 2)));
+  tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 13, why: WHY.FAULT, distCm: 0, softCm: 0, withRaw: false })));
+  const f = tun.state.frames.get(13);
+  assert.equal(f.final.why, WHY.FAULT);
+  assert.equal(f.final.sample, null);
+  assert.equal(f.final.distCm, 0);
+});
+
+test("结算帧一行：没出距离也留记录，并写明卡在哪", async () => {
+  const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
+  const ctx = new Proxy({ fillText() {}, createLinearGradient: () => ({ addColorStop() {} }) }, { get: (t, k) => t[k] ?? (() => {}) });
+  const mk = () => ({ style: {}, textContent: "", innerHTML: "", appendChild() {}, addEventListener() {},
+    getContext: () => ctx, closest: () => null, getClientRects: () => [1], contains: () => true });
+  const els = new Map();
+  const oldDoc = globalThis.document, oldInt = globalThis.setInterval, oldWin = globalThis.window;
+  globalThis.document = { hidden: false, createElement: mk, getElementById(id) { if (!els.has(id)) els.set(id, mk()); return els.get(id); } };
+  globalThis.window = { devicePixelRatio: 1 }; globalThis.setInterval = () => 0;
+  try {
+    const tun = createTunnel();
+    const { render } = bindTunnelPanel(tun, async () => {});
+    tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 128, 8, CAP_SWEEP_FINAL, 2)));
+    tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 21, why: WHY.LOW_RAW, distCm: 0, softCm: 889, snr: 182, gate: 250 })));
+    tun.push(makeFrame(T.HIST_ACC, 0x55, 2, finalPayload({ frame: 22, why: WHY.LIB, distCm: 879, softCm: 856, snr: 260, gate: 10, withRaw: false })));
+    render();
+    const table = els.get("bdTunTable");
+    assert.equal((table.innerHTML.match(/tunRow/g) || []).length, 2, "一次测量一行");
+    assert.match(table.innerHTML, /#21.*有候选·SNR 不足.*未判距/);
+    assert.match(table.innerHTML, /#22.*库判距.*8\.79 m/);
+    assert.match(els.get("bdTunPlot") ? "" : "", /^$/);
+    const box = els.get("bdTunPlot");
+    assert.ok(box, "有绘图区");
+  } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInt; globalThis.window = oldWin; }
 });
