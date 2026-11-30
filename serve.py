@@ -429,7 +429,32 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True})
         return self._json({"ok": False, "err": "unknown"}, 404)
 
+def _lan_ips():
+    """列出本机局域网 IPv4，用于提示手机访问地址。"""
+    import socket
+    ips = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("8.8.8.8", 80))
+        ips.add(probe.getsockname()[0])
+        probe.close()
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if not ip.startswith("127."))
+
+
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("127.0.0.1", 8787), Handler)
+    # 默认绑 0.0.0.0：同一 Wi-Fi 下的手机可以直接打开；只在本机用可设 J51NG_OTA_HOST=127.0.0.1
+    host = os.environ.get("J51NG_OTA_HOST", "0.0.0.0").strip() or "0.0.0.0"
+    srv = ThreadingHTTPServer((host, 8787), Handler)
     print("serving", WEB, "on http://127.0.0.1:8787", flush=True)
+    if host == "0.0.0.0":
+        for ip in _lan_ips():
+            print("  手机同一 Wi-Fi 打开: http://%s:8787" % ip, flush=True)
+        print("  手机打不开：Windows 防火墙需放行 TCP 8787（专用网络）", flush=True)
     srv.serve_forever()
