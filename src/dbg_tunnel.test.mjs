@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { T, MF, WHY, CAP_SWEEP_FINAL, FINAL_BYTES, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP, CAP_HIST } from "./dbg_tunnel.mjs";
+import { T, MF, WHY, CAP_SWEEP_FINAL, FINAL_BYTES, FINAL_ID, makeFrame, createTunnel, classify, openCommand, histCommand, rawCommand, RAW161_CAP, CAP_HIST } from "./dbg_tunnel.mjs";
 
 /* 造一条 MEAS 记录载荷（22 B 小端，和固件 dbg_meas_rec_t 一致） */
 function measPayload({ frameNo = 1, stage = 0, batch = 1, shots = 128, dist = 0, engy = 0, snr = 0, flags = 0, stop = 2, bins = new Array(8).fill(0) }) {
@@ -357,13 +357,15 @@ test("面板只画收齐六段的 0–30 m 图，不回退到 128 点或局部�
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldI; globalThis.window = oldWin; }
 });
 
-/* 结算包：id=0 + 28 B 批头 + 161 B 本批原图 + 34 B 结算。 */
-function finalPayload({ frame = 12, why = WHY.FB2, distCm = 932, softCm = 932, peakBin = 7, snr = 309, gate = 250,
-  net = 2199, q100 = 212834, ms = 612, endPhase = 5, withRaw = true, bins = [[7, 500]] }) {
+/* 结算包：id=1 + 28 B 批头 + 161 B 本批原图 + 34 B 结算（新布局）。 */
+function finalPayload({ frame = 12, why = WHY.FB2, distCm = 932, libCm, softCm = 932, peakRaw = 7, peakVal = 900,
+  snr = 309, gate = 250, jump = 4, ms = 612, endPhase = 5, done = 3, plan = 11, flags = 0x04,
+  withRaw = true, bins = [[7, 500]] }) {
   const head = 28, tail = withRaw ? FINAL_BYTES : FINAL_BYTES;
   const p = new Uint8Array(head + (withRaw ? 161 : 0) + tail);
   const v = new DataView(p.buffer);
-  v.setUint16(0, 0, true);
+  if (libCm === undefined) libCm = why === WHY.LIB ? distCm : 0;
+  v.setUint16(0, FINAL_ID, true);
   v.setUint16(2, frame, true);      /* 批头里的帧号 */
   v.setUint8(4, 52); v.setUint8(5, endPhase);
   v.setUint8(6, 5); v.setUint16(7, 0, true); v.setFloat32(9, 133.24, true);  /* RES5 */
@@ -378,25 +380,32 @@ function finalPayload({ frame = 12, why = WHY.FB2, distCm = 932, softCm = 932, p
     }
   }
   const o = p.length - FINAL_BYTES;
-  v.setUint8(o, why); v.setUint8(o + 1, endPhase); v.setUint8(o + 2, 1); v.setUint8(o + 3, 0x05);
-  v.setUint16(o + 4, gate, true); v.setUint16(o + 6, peakBin, true); v.setUint16(o + 8, ms, true);
-  v.setUint16(o + 10, 120, true); v.setUint16(o + 12, snr, true); v.setUint16(o + 14, 0, true);
-  v.setUint16(o + 16, 15, true);
-  v.setUint32(o + 18, distCm, true); v.setUint32(o + 22, softCm, true);
-  v.setUint32(o + 26, net, true); v.setUint32(o + 30, q100, true);
+  /* +0 why +1 段 +2 掩码 +3 标志 | +4 出数线 +6 跳线 | +8 峰位 +10 峰值
+     +12 用时 +14 SNR | +16 最终 +20 库 +24 软件 +28 发数 | +32 已跑 +33 计划 */
+  v.setUint8(o, why); v.setUint8(o + 1, endPhase); v.setUint8(o + 2, 1); v.setUint8(o + 3, flags);
+  v.setUint16(o + 4, gate, true); v.setUint16(o + 6, jump, true);
+  v.setUint16(o + 8, peakRaw, true); v.setUint16(o + 10, peakVal, true);
+  v.setUint16(o + 12, ms, true); v.setUint16(o + 14, snr, true);
+  v.setUint32(o + 16, distCm, true); v.setUint32(o + 20, libCm, true);
+  v.setUint32(o + 24, softCm, true); v.setUint32(o + 28, 3072, true);
+  v.setUint8(o + 32, done); v.setUint8(o + 33, plan);
   return p;
 }
 
 test("结算包：一帧一条，带本批原图，没收到的格不补零", () => {
   const tun = createTunnel();
   tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 128, 8, CAP_SWEEP_FINAL, 2)));
-  tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 12, peakBin: 250, bins: [[250, 500], [252, 40]] })));
+  tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 12, peakRaw: 250, bins: [[250, 500], [252, 40]] })));
   const f = tun.state.frames.get(12);
   assert.equal(f.final.why, WHY.FB2);
   assert.equal(f.final.distCm, 932);
   assert.equal(f.final.snr, 309);
   assert.equal(f.final.gate, 250);
-  assert.equal(f.final.q100, 212834);
+  assert.equal(f.final.jumpGate, 4);
+  assert.equal(f.final.softCm, 932);
+  assert.equal(f.final.done, 3);
+  assert.equal(f.final.plan, 11);
+  assert.equal(f.final.peakRaw, 250, "峰位原值照原样上报");
   assert.ok(f.final.sample, "带 161 B 时有波形");
   const bins = f.final.sample.points.map((p) => p.bin);
   assert.deepEqual(bins, Array.from({ length: 15 }, (_, i) => 248 + i), "只出现真正收到的那一个窗口");
@@ -430,7 +439,7 @@ test("结算帧一行：没出距离也留记录，并写明卡在哪", async ()
     const { render } = bindTunnelPanel(tun, async () => {});
     tun.push(makeFrame(T.READY, 0x55, 0, Uint8Array.of(1, 224, 128, 8, CAP_SWEEP_FINAL, 2)));
     tun.push(makeFrame(T.HIST_ACC, 0x55, 1, finalPayload({ frame: 21, why: WHY.LOW_RAW, distCm: 0, softCm: 889, snr: 182, gate: 250 })));
-    tun.push(makeFrame(T.HIST_ACC, 0x55, 2, finalPayload({ frame: 22, why: WHY.LIB, distCm: 879, softCm: 856, snr: 260, gate: 10, withRaw: false })));
+    tun.push(makeFrame(T.HIST_ACC, 0x55, 2, finalPayload({ frame: 22, why: WHY.LIB, distCm: 879, libCm: 879, softCm: 856, snr: 260, gate: 10, jump: 10, withRaw: false })));
     render();
     const table = els.get("bdTunTable");
     assert.equal((table.innerHTML.match(/tunRow/g) || []).length, 2, "一次测量一行");

@@ -26,7 +26,9 @@ export const MF = {
 };
 
 export const CAP_SWEEP_FINAL = 0x08, FINAL_BYTES = 34;
-export const WHY = { LIB: 1, FB2: 2, LOW_RAW: 3, SHAPE: 4, LOW_LIB: 5, LIMIT: 6, FAULT: 7, NO_SAMPLE: 8, OFFSET: 9 };
+export const WHY = { LIB: 1, FB2: 2, LOW_RAW: 3, SHAPE: 4, LOW_LIB: 5, LIMIT: 6, FAULT: 7, NO_SAMPLE: 8, OFFSET: 9,
+  SOFT: 10, NO_PEAK: 11, TIMEOUT: 12, NO_LIB: 13 };
+export const FINAL_ID = 1;
 const MEAS_BYTES = 22, BATCH_HEADER = 2 + HB_BYTES;
 
 /** 一批 161 B 局部原图 → 实际收到的点。重叠窗取最大，没收到的 bin 不补零。 */
@@ -253,22 +255,38 @@ export function createTunnel() {
         const v = new DataView(p.buffer, p.byteOffset, p.byteLength);
         const no = v.getUint16(2, true);
         const withRaw = plen === ACC_BYTES + FINAL_BYTES;
-        /* 结算包：id=0。带图 223 B / 不带图 62 B。图只属于本帧最后成功的那一批。 */
-        if (v.getUint16(0, true) === 0 && (withRaw || plen === BATCH_HEADER + FINAL_BYTES)) {
+        /* 结算包：id=1 是新布局，id=0 是旧布局。两者都是 34 B，字段含义不同，不能按偏移硬读。 */
+        const fid = v.getUint16(0, true);
+        if ((fid === FINAL_ID || fid === 0) && (withRaw || plen === BATCH_HEADER + FINAL_BYTES)) {
           if (Date.now() <= suppressUntil || (state.active && state.session !== session)) break;
           const o = plen - FINAL_BYTES, why = p[o];
-          if (why < WHY.LIB || why > WHY.OFFSET) break;
+          if (why < WHY.LIB || why > WHY.NO_LIB) break;
           state.active = true; state.session = session; state.caps |= CAP_SWEEP_FINAL;
           const g = frameOf(no);
-          g.final = {
-            why, endPhase: p[o + 1], s1Gate: p[o + 2], stageMask: p[o + 3],
-            gate: v.getUint16(o + 4, true), peakBin: v.getUint16(o + 6, true),
-            ms: v.getUint16(o + 8, true), s1Snr: v.getUint16(o + 10, true),
-            snr: v.getUint16(o + 12, true), engy: v.getUint16(o + 14, true), s1Min: v.getUint16(o + 16, true),
-            distCm: v.getUint32(o + 18, true), softCm: v.getUint32(o + 22, true),
-            net: v.getUint32(o + 26, true), q100: v.getUint32(o + 30, true),
-            sample: withRaw ? decodeBatch(v, p.slice(BATCH_HEADER, o)) : null,
-          };
+          const sample = withRaw ? decodeBatch(v, p.slice(BATCH_HEADER, o)) : null;
+          if (fid === FINAL_ID) {
+            /* +0 why +1 结束段 +2 段掩码 +3 标志 | +4 出数线 +6 跳线
+               +8 peak_loc 原值 +10 peak_val | +12 用时 +14 判定 SNR
+               +16 最终距离 +20 库候选 +24 软件峰 +28 累计发数 | +32 已跑批 +33 计划批 */
+            g.final = {
+              why, endPhase: p[o + 1], stageMask: p[o + 2], flags: p[o + 3],
+              gate: v.getUint16(o + 4, true), jumpGate: v.getUint16(o + 6, true),
+              peakRaw: v.getUint16(o + 8, true), peakVal: v.getUint16(o + 10, true),
+              ms: v.getUint16(o + 12, true), snr: v.getUint16(o + 14, true),
+              distCm: v.getUint32(o + 16, true), libCm: v.getUint32(o + 20, true),
+              softCm: v.getUint32(o + 24, true), usedShots: v.getUint32(o + 28, true),
+              done: p[o + 32], plan: p[o + 33], sample,
+            };
+          } else {
+            /* 旧布局：只保留还能对上的字段，不猜新含义 */
+            g.final = {
+              why, endPhase: p[o + 1], stageMask: p[o + 3],
+              gate: v.getUint16(o + 4, true), peakRaw: v.getUint16(o + 6, true),
+              ms: v.getUint16(o + 8, true), snr: v.getUint16(o + 12, true),
+              distCm: v.getUint32(o + 18, true), softCm: v.getUint32(o + 22, true),
+              sample,
+            };
+          }
           trim();
           updates.data++;
           break;

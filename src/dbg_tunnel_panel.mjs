@@ -193,19 +193,25 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     [WHY.SHAPE]: "有候选·峰形不合格", [WHY.LOW_LIB]: "库有峰·SNR 不足",
     [WHY.LIMIT]: "未判距·到上限", [WHY.FAULT]: "采集失败",
     [WHY.NO_SAMPLE]: "没取到样本", [WHY.OFFSET]: "补偿后为 0",
+    [WHY.SOFT]: "软件峰出数", [WHY.NO_PEAK]: "过线·没找到峰位",
+    [WHY.TIMEOUT]: "全帧超时", [WHY.NO_LIB]: "过线·库没给距离",
   };
-  const okWhY = (w) => w === WHY.LIB || w === WHY.FB2;
+  const okWhY = (w) => w === WHY.LIB || w === WHY.FB2 || w === WHY.SOFT;
   const m2 = (cm) => (cm ? `${(cm / 100).toFixed(2)} m` : "—");
-  /* 本帧的数值行：距离、峰值 bin、SNR/门槛、软件净能量与形状分。 */
+  /* 本帧的数值行：哪一段第几批、库与软件峰并排、判定 SNR 和两条线。 */
   function finalDetail(fn) {
     const p = [`阶段 ${stageName(fn.endPhase || 0)}`];
-    if (fn.peakBin) p.push(`bin ${fn.peakBin}`);
-    if (fn.snr || fn.gate) p.push(`SNR ${fn.snr}${fn.gate ? `/${fn.gate}` : ""}`);
-    if (fn.net) p.push(`净 ${fn.net}`);
-    if (fn.q100) p.push(`q ${fn.q100}`);
-    if (fn.s1Gate) p.push(`S${fn.s1Gate === 1 ? "1 第2批" : "1 第4批"} ${fn.s1Snr}<${fn.s1Min} 提前跳段`);
-    if (fn.distCm && fn.softCm && fn.why === WHY.LIB) p.push(`库 ${m2(fn.distCm)} · 软件 ${m2(fn.softCm)} · 差 ${(fn.softCm - fn.distCm) / 100 >= 0 ? "+" : ""}${((fn.softCm - fn.distCm) / 100).toFixed(2)} m`);
-    else if (fn.softCm && !fn.distCm) p.push(`候选 ${m2(fn.softCm)}`);
+    if (fn.done && fn.plan) p.push(`第 ${fn.done}/${fn.plan} 批`);
+    if (fn.distCm && fn.libCm && fn.softCm && fn.libCm === fn.distCm) {
+      const d = (fn.softCm - fn.libCm) / 100;
+      p.push(`库 ${m2(fn.libCm)} · 软件 ${m2(fn.softCm)} · 差 ${d >= 0 ? "+" : ""}${d.toFixed(2)} m`);
+    } else if (fn.libCm) {
+      p.push(`库 ${m2(fn.libCm)}${fn.softCm ? ` · 软件 ${m2(fn.softCm)}` : ""}`);
+    } else if (fn.softCm) {
+      p.push(`软件峰 ${m2(fn.softCm)}`);
+    }
+    if (fn.snr || fn.gate) p.push(`SNR ${fn.snr}${fn.gate || fn.jumpGate ? ` / 门槛 ${fn.gate}${fn.jumpGate !== undefined ? `·${fn.jumpGate}` : ""}` : ""}`);
+    if (fn.flags & 0x08) p.push(`峰位 ${fn.peakRaw}${fn.peakVal ? `·${fn.peakVal}` : ""}`);
     if (fn.ms) p.push(`${fn.ms} ms`);
     return p.join(" · ");
   }
