@@ -226,3 +226,17 @@ button.soft{background:transparent}
   #bdTunTabs button{flex:1 1 0;padding:10px 4px;font-size:13px}
   .tunPane .hint{display:block;margin-top:4px;line-height:1.5}
 }
+
+/* ===== 调试直通：tab / 光斑 / 直方图 ===== */
+.tunTabs{display:flex;gap:4px;margin:4px 0 10px;border-bottom:1px solid #e3e6ec}
+.tunTabs button{border:0;background:transparent;padding:7px 14px;font-size:13px;color:#5b6472;border-bottom:2px solid transparent;cursor:pointer}
+.tunTabs button.on{color:#1d63d1;border-bottom-color:#1d63d1;font-weight:600}
+.tunZoom{font-size:12px;padding:4px 10px}
+.tunZoom.on{background:#1d63d1;color:#fff;border-color:#1d63d1}
+.spotWrap{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.spotGrid{display:grid;gap:4px;justify-content:start}
+.spotCell{border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  font-size:10.5px;line-height:1.15;font-variant-numeric:tabular-nums}
+.spotCell b{font-size:12px}
+.spotLbl{font-size:10.5px;color:#8a94a3;text-align:center}
+.histCv{width:100%;height:260px;display:block;border-radius:8px}
