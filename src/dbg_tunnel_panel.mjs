@@ -214,7 +214,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       const nx = spadTrans ? 6 : 4, ny = spadTrans ? 4 : 6;
       const at = (ix, iy) => spadTrans ? grid[ix * 4 + iy] : grid[iy * 4 + ix];
       spotBox.innerHTML =
-        `<p class="hint">全开能量 ${all} · 最大值 ${mx} · 单格 = 行×列÷全开</p>
+        `<p class="hint">RES${d[0]} · 30 V · 256 发 · 全开能量 ${all} · 最大值 ${mx} · 单格 = 行×列÷全开</p>
          <div class="spotWrap"><canvas id="bdSpotCv" style="width:${nx * 62}px;height:${ny * 62}px;border-radius:10px"></canvas>
          <div><div class="spotGrid" id="bdSpotGrid"></div>
          <p class="hint" style="margin-top:10px">实测行 / 列能量</p>
