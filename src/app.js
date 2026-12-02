@@ -1108,7 +1108,7 @@ async function startUpgrade(){
     /* 容量闸门：按"目标自己的"可用容量判，不能拿 S 的容量去卡 M/R。
      * S 用设备自报（无暂存，镜像直接写 APP 区）；M 用 APP 区上限；
      * R 不由本工具定义，交给雷达板自己在 0x0201 校验。 */
-    const CAP = { S: st0 ? st0.capacity : 0, M: 0x19800, R: 0 };
+    const CAP = { S: st0 ? st0.capacity : 0, M: 0x1C000, R: 0 };
     const capDev = CAP[target] || 0;
     if(capDev && img.length > capDev)
       throw new Error(`镜像 ${img.length} B 超过 ${target} 可用容量 ${capDev} B，已停止（未发参数）`);
