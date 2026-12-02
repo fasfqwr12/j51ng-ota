@@ -21,7 +21,7 @@ test("SPAD 回包被解出 24 像素 x 6 字节", () => {
     p[o + 3] = 0x04; p[o + 4] = 0xD2; /* dist 1234 cm */
     p[o + 5] = i;                     /* idx */
   }
-  tun.push(makeFrame(T.RSP, 0x1234, 1, p));
+  tun.push(makeFrame(T.HIST_STATE, 0x1234, 1, p));
   assert.equal(tun.state.cmd.code, CMD.SPAD);
   assert.equal(tun.state.cmd.data.length, 144);
   assert.equal((tun.state.cmd.data[0] << 8) | tun.state.cmd.data[1], 1);
@@ -36,7 +36,7 @@ test("HIST 回包按片号拼起来", () => {
     p[4] = 3; p[5] = 4; p[6] = 22;   /* res=3, tdc=4.22 -> 0x0416 */
     p[7] = 0;
     for (let i = 0; i < 128; i++) p[16 + i] = (s * 128 + i) % 256;
-    tun.push(makeFrame(T.RSP, 0x1234, s + 1, p));
+    tun.push(makeFrame(T.HIST_STATE, 0x1234, s + 1, p));
   }
   assert.equal(tun.state.cmd.code, CMD.HIST);
   assert.equal(tun.state.histCmdSlices[0].length, 128);
@@ -44,12 +44,13 @@ test("HIST 回包按片号拼起来", () => {
   assert.equal(tun.state.histCmd.res, 3);
 });
 
-test("INFO 回包 7 字节", () => {
+test("INFO 回包 12 字节，发数按 16 位解", () => {
   const tun = createTunnel();
-  const p = new Uint8Array([CMD.INFO | 0x80, 3, 0x04, 0x16, 0, 0x75, 0x30, 0x80]);
-  tun.push(makeFrame(T.RSP, 0x1234, 1, p));
+  const p = new Uint8Array([CMD.INFO | 0x80, 3, 0x04, 0x16, 0, 0x75, 0x30, 0x80, 0x00, 9, 0, 0]);
+  tun.push(makeFrame(T.HIST_STATE, 0x1234, 1, p));
   assert.equal(tun.state.cmd.code, CMD.INFO);
   assert.equal(tun.state.cmd.data[0], 3);
+  assert.equal((tun.state.cmd.data[6] | (tun.state.cmd.data[7] << 8)), 0x80);
 });
 
 test("面板真的把 SPAD 24 格画成 6x4 表", async () => {
@@ -70,7 +71,7 @@ test("面板真的把 SPAD 24 格画成 6x4 表", async () => {
       const o = 1 + i * 6;
       q[o] = 0; q[o + 1] = 40 + i; q[o + 2] = 9; q[o + 3] = 0x04; q[o + 4] = 0xD2; q[o + 5] = i;
     }
-    tun.push(makeFrame(T.RSP, 0x1234, 1, q));
+    tun.push(makeFrame(T.HIST_STATE, 0x1234, 1, q));
     api.render();
     const h = els.bdTunSpadBox.innerHTML;
     assert.match(h, /R0/); assert.match(h, /R5/); assert.match(h, /C0/); assert.match(h, /C3/);

@@ -129,12 +129,14 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   const spadBox = $("bdTunSpadBox"), histCmdTable = $("bdTunHistTable");
   const HEAT = ["#ffffff", "#dbeafe", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
 
+  let cmdPending = null;
   async function sendCmd(code) {
     if (!tunnel.state.active) { feedback = "先点“进入调试”，再发命令"; render(); return; }
     try {
       if (code === CMD.HIST) tunnel.state.histCmdSlices = null;
       await sendFrame(DBG_TUN_APP, cmdCommand(session || tunnel.state.session, code));
-      feedback = code === CMD.SPAD ? "光斑扫描中（约 72 ms）…" : "命令已发，等回包…";
+      cmdPending = { code, at: Date.now() };
+      feedback = "命令已发，等回包…";
     } catch (e) { feedback = `命令发送失败：${e.message}`; }
     render();
   }
@@ -144,6 +146,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
 
   function renderCmd() {
     const cmd = tunnel.state.cmd;
+    if (cmdPending) {
+      if (cmd && cmd.at >= cmdPending.at) cmdPending = null;
+      else if (Date.now() - cmdPending.at > 2000) {
+        feedback = `未收到应答（超时 ${((Date.now() - cmdPending.at) / 1000).toFixed(1)} s）`;
+        cmdPending = null;
+      }
+    }
     if (!cmd || !cmd.data) return;
     const d = cmd.data;
     if (cmd.code === CMD.SPAD && d.length >= 144 && spadBox) {
@@ -170,7 +179,9 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
     if (cmd.code === CMD.INFO && d.length >= 7 && spadBox) {
       const tdc = ((d[1] << 8) | d[2]) / 100;
-      spadBox.innerHTML = `<p class="hint">当前档位：RES${d[0]} · TDC ${tdc.toFixed(4)} cm/格 · StartDelay ${d[3]} · 电压 ${(d[4] << 8) | d[5]} mV · 每批 ${d[6]} 发</p>`;
+      const shots = (d[6] | (d[7] << 8));
+      spadBox.innerHTML = `<p class="hint">当前档位：RES${d[0]} · TDC ${tdc.toFixed(4)} cm/格 · StartDelay ${d[3]} · 电压 ${(d[4] << 8) | d[5]} mV · 每批 ${shots} 发 · 帧 ${(d[8] | (d[9] << 8))}</p>`;
+      feedback = "参数已收到";
     }
     if (cmd.code === CMD.HIST && histCmdTable) {
       const slices = tunnel.state.histCmdSlices;

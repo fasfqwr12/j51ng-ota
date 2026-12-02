@@ -265,6 +265,23 @@ export function createTunnel() {
         break;
       }
       case T.HIST_STATE: {
+        /* 副板上行只放行 0x1C。老"抓图状态包"固定 9 B；
+         * 新命令应答用其它长度，首字节是 cmd|0x80（0x81/0x82/0x83）。 */
+        if (plen !== 9) {
+          if (!plen) break;
+          const code = p[0] & 0x7f;
+          state.cmd = { code, at: Date.now(), data: p.slice(1) };
+          if (code === CMD.HIST && p.length > 17) {
+            const slice = p[1], n = (p[2] << 8) | p[3];
+            state.histCmd = { res: p[4], tdcCm: ((p[5] << 8) | p[6]) / 100, sd: p[7] };
+            if (!state.histCmdSlices) state.histCmdSlices = [];
+            state.histCmdSlices[slice] = p.slice(16, 16 + n);
+          }
+          if (code !== CMD.HIST) state.histCmdSlices = null;
+          logLine(`[CMD] ${code === CMD.HIST ? "直方图" : code === CMD.SPAD ? "SPAD光斑" : code === CMD.INFO ? "参数" : "0x" + code.toString(16)} 回包 ${plen} B`);
+          updates.data++;
+          break;
+        }
         /* 请求号(2) 码(1) 帧号(2) 本帧批数(1) 队里剩(1) 队列深(1) 停止位(1) */
         if (!state.active || !(state.caps & CAP_HIST) || plen !== 9) break;
         const id = p[0] | (p[1] << 8);
