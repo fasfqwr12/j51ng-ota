@@ -590,13 +590,16 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.strokeStyle = "#c9d6e3"; ctx.beginPath();
     ctx.moveTo(pad.l, H - pad.b); ctx.lineTo(W - pad.r, H - pad.b); ctx.stroke();
     ctx.fillStyle = "#8ea1b5";
-    const ticks = 10;
+    const ticks = spanM > 100 ? 5 : spanM > 30 ? 6 : 10;
+    const fmtTick = (v) => spanM > 100 ? v.toFixed(0) : spanM > 30 ? v.toFixed(1) : v.toFixed(0);
     for (let g = 0; g <= ticks; g++) {
       const m = spanM * g / ticks;
       const x = xAt(m);
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
-      ctx.fillText(String(m), Math.min(x - 4, W - pad.r - 12), H - pad.b + 17);
+      ctx.textAlign = g === 0 ? "left" : g === ticks ? "right" : "center";
+      ctx.fillText(fmtTick(m), g === 0 ? pad.l : g === ticks ? W - pad.r : x, H - pad.b + 17);
     }
+    ctx.textAlign = "left";
     const px = X(pts[hi].from) + bw / 2;
     ctx.strokeStyle = "rgba(217,83,79,.55)"; ctx.setLineDash([4, 3]); ctx.beginPath();
     ctx.moveTo(px, pad.t); ctx.lineTo(px, H - pad.b); ctx.stroke(); ctx.setLineDash([]);
