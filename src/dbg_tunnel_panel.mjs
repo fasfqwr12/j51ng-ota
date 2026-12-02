@@ -46,6 +46,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
   const infoBox = $("bdTunSpadBox"), spotBox = $("bdTunSpotView"), histBox = $("bdTunHistView");
   $("bdTunSpadT")?.addEventListener("click", () => { spadTrans = !spadTrans; renderCmd(); });
+  if (typeof window !== "undefined" && window.addEventListener) {
+    let rt = 0;
+    window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => renderCmd(), 120); });
+  }
   let histZoom = 10, histLog = false, spanM = 30, logY = false, spadTrans = true;
 
   const qsa = (sel) => {
@@ -542,7 +546,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   function drawFigure(view, hoverIdx = -1) {
     if (!ensureCanvas() || !ctx) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const W = plotEl.clientWidth || 640, H = 340;
+    const H = (cv && cv.clientHeight) ? cv.clientHeight : 340;
+    const W = plotEl.clientWidth || 640;
     if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
     if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
     if (hoverIdx < 0 && lastDraw && view && lastDraw.view === view &&
