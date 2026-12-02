@@ -53,7 +53,7 @@ test("INFO 回包 12 字节，发数按 16 位解", () => {
   assert.equal((tun.state.cmd.data[6] | (tun.state.cmd.data[7] << 8)), 0x80);
 });
 
-test("面板真的把 SPAD 24 格画成 6x4 表", async () => {
+test("面板把 11 种图案重建成 6x4 光斑图", async () => {
   const { bindTunnelPanel } = await import("./dbg_tunnel_panel.mjs");
   const els = {}; const mk = (id) => (els[id] = els[id] || { style: {}, innerHTML: "", textContent: "", disabled: false,
     appendChild() {}, addEventListener(_, fn) { this.click = fn; }, getContext: () => null,
@@ -65,16 +65,17 @@ test("面板真的把 SPAD 24 格画成 6x4 表", async () => {
     const tun = createTunnel();
     const api = bindTunnelPanel(tun, async () => {});
     tun.push(makeFrame(T.READY, 0x1234, 0, Uint8Array.of(1, 224, 128, 8, 0, 2)));
-    const q = new Uint8Array(1 + 24 * 6);
-    q[0] = CMD.SPAD | 0x80;
-    for (let i = 0; i < 24; i++) {
-      const o = 1 + i * 6;
-      q[o] = 0; q[o + 1] = 40 + i; q[o + 2] = 9; q[o + 3] = 0x04; q[o + 4] = 0xD2; q[o + 5] = i;
-    }
+    const q = new Uint8Array(2 + 11 * 4);
+    q[0] = CMD.SPAD | 0x80; q[1] = 5;
+    const put = (i, e, d2) => { q[2 + i * 4] = e >> 8; q[3 + i * 4] = e & 0xff; q[4 + i * 4] = d2 >> 8; q[5 + i * 4] = d2 & 0xff; };
+    put(0, 24000, 900);                       /* 全开 */
+    for (let r = 0; r < 6; r++) put(1 + r, 3000 + r * 500, 900);   /* 行 */
+    for (let c = 0; c < 4; c++) put(7 + c, 5000 + c * 700, 900);   /* 列 */
     tun.push(makeFrame(T.HIST_STATE, 0x1234, 1, q));
     api.render();
-    const h = els.bdTunSpadBox.innerHTML;
+    const h = els.bdSpotGrid.innerHTML;
+    assert.match(els.bdTunSpotView.innerHTML, /全开能量 24000/);
     assert.match(h, /R0/); assert.match(h, /R5/); assert.match(h, /C0/); assert.match(h, /C3/);
-    assert.match(h, /12\.34m/);
+    assert.equal((h.match(/spotCell/g) || []).length, 24);   /* 真的是 6x4=24 格 */
   } finally { globalThis.document = oldDoc; globalThis.setInterval = oldInt; }
 });

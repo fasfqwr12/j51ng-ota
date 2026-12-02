@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY, CMD, cmdCommand } from "./dbg_tunnel.mjs?v=25";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY, CMD, cmdCommand } from "./dbg_tunnel.mjs?v=26";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -27,12 +27,97 @@ function decodeLocalForExport(batch) {
   return { bins, step, offset, hex };
 }
 
+
+/* 能量 -> 颜色（深蓝 -> 青 -> 黄 -> 红），t 归一化 0..1 */
+function heatRGB(t) {
+  const s = [[15, 23, 42], [30, 64, 175], [16, 185, 129], [250, 204, 21], [239, 68, 68]];
+  const x = Math.max(0, Math.min(1, t)) * (s.length - 1);
+  const i = Math.min(s.length - 2, Math.floor(x)), f = x - i;
+  return [0, 1, 2].map((k) => Math.round(s[i][k] * (1 - f) + s[i + 1][k] * f));
+}
+const rownames = ["R0", "R1", "R2", "R3", "R4", "R5"];
+const colnames = ["C0", "C1", "C2", "C3"];
+
+/* 直方图画布：按当前缩放画柱，可选对数纵轴 */
+function drawHistCanvas(id, pts, zoomM, logY) {
+  const cv = document.getElementById(id);
+  if (!cv) return;
+  const W = cv.clientWidth || 640, H = cv.clientHeight || 260;
+  cv.width = W; cv.height = H;
+  const ctx = typeof cv.getContext === "function" ? cv.getContext("2d") : null;
+  if (!ctx) return;
+  ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 0, W, H);
+  const vis = zoomM > 0 ? pts.filter((q) => q.m <= zoomM) : pts;
+  if (!vis.length) return;
+  let maxV = 1;
+  for (const q of vis) if (q.v > maxV) maxV = q.v;
+  const top = logY ? Math.log10(maxV + 1) : maxV;
+  const yOf = (v) => logY ? (1 - Math.log10(v + 1) / top) : (1 - v / top);
+  const L = 52, R = 12, T = 12, B = 26;
+  const pw = W - L - R, ph = H - T - B;
+  const xMin = vis[0].m, xMax = vis[vis.length - 1].m || 1;
+  const xOf = (m) => L + ((m - xMin) / Math.max(1e-6, xMax - xMin)) * pw;
+  /* 网格 + 纵轴刻度 */
+  ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.fillStyle = "#94a3b8";
+  ctx.font = "11px system-ui"; ctx.textAlign = "right";
+  for (let k = 0; k <= 4; k++) {
+    const y = T + (ph * k) / 4;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke();
+    const v = logY ? Math.pow(10, top * (1 - k / 4)) - 1 : top * (1 - k / 4);
+    ctx.fillText(Math.round(v) >= 1000 ? (v / 1000).toFixed(1) + "k" : String(Math.round(v)), L - 6, y + 4);
+  }
+  /* 柱 */
+  const bw = Math.max(1, pw / vis.length * 0.9);
+  ctx.fillStyle = "#38bdf8";
+  for (const q of vis) {
+    const y = T + ph * yOf(q.v);
+    ctx.fillRect(xOf(q.m) - bw / 2, y, bw, T + ph - y);
+  }
+  /* 最高三根标字 */
+  const top3 = [...vis].sort((a, b) => b.v - a.v).slice(0, 3);
+  ctx.fillStyle = "#fca5a5"; ctx.textAlign = "center"; ctx.font = "11px system-ui";
+  for (const q of top3) ctx.fillText(q.m.toFixed(2) + "m", Math.min(W - 30, Math.max(L + 20, xOf(q.m))), T + 12);
+  /* 横轴刻度 */
+  ctx.fillStyle = "#94a3b8"; ctx.textAlign = "center";
+  for (let k = 0; k <= 6; k++) {
+    const m = xMin + ((xMax - xMin) * k) / 6;
+    ctx.fillText(m.toFixed(1) + "m", L + (pw * k) / 6, H - 8);
+  }
+}
 export function bindTunnelPanel(tunnel, sendFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
   const $ = (id) => document.getElementById(id);
   const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear"), histBtn = $("bdTunHist");
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
+  const infoBox = $("bdTunSpadBox"), spotBox = $("bdTunSpotView"), histBox = $("bdTunHistView");
+  let histZoom = 10, histLog = false;
+
+  const qsa = (sel) => {
+    try { return typeof document.querySelectorAll === "function" ? Array.from(document.querySelectorAll(sel) || []) : []; }
+    catch (_) { return []; }
+  };
+
+  /* tab 切换 */
+  for (const btn of qsa("#bdTunTabs button")) {
+    btn.addEventListener("click", () => {
+      for (const b2 of qsa("#bdTunTabs button")) b2.classList.toggle("on", b2 === btn);
+      for (const pane of qsa("#bdTunnel .tunPane"))
+        pane.hidden = pane.dataset.pane !== btn.dataset.tun;
+      renderCmd();
+    });
+  }
+  for (const btn of qsa(".tunZoom")) {
+    btn.addEventListener("click", () => {
+      const z = btn.dataset.z;
+      if (z === "log-y") { histLog = !histLog; btn.classList.toggle("on", histLog); }
+      else {
+        histZoom = Number(z);
+        for (const b2 of qsa(".tunZoom")) if (b2.dataset.z !== "log-y") b2.classList.toggle("on", b2 === btn);
+      }
+      renderCmd();
+    });
+  }
   let session = 0;
   let busy = false, deadline = 0, feedback = "";
   /* 记住"要进调试"：刷新页面后自动重连，主控还占着旧会话时按 1.2 s 重试，直到 READY。 */
@@ -126,7 +211,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   });
 
   /* ---------------- 免会话命令：SPAD 6x4 光斑 / 直方图 / 参数 ---------------- */
-  const spadBox = $("bdTunSpadBox"), histCmdTable = $("bdTunHistTable");
+
   const HEAT = ["#ffffff", "#dbeafe", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
 
   let cmdPending = null;
@@ -157,53 +242,106 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
     if (!cmd || !cmd.data) return;
     const d = cmd.data;
-    if (cmd.code === CMD.SPAD && d.length >= 144 && spadBox) {
-      const cells = []; let mx = 1;
-      for (let i = 0; i < 24; i++) {
-        const o = i * 6;
-        const cell = { engy: (d[o] << 8) | d[o + 1], snr: d[o + 2], dist: (d[o + 3] << 8) | d[o + 4] };
-        cells[d[o + 5]] = cell;
-        if (cell.engy > mx) mx = cell.engy;
+    if (cmd.code === CMD.SPAD && d.length >= 45 && spotBox) {
+      /* d = p.slice(1)：d[0]=res，d[1..4]=全开(e,d)，d[5..8]=R0，…，d[29..]=C0 */
+      const all = (d[1] << 8) | d[2];
+      const rows = [], cols = [];
+      for (let r = 0; r < 6; r++) rows[r] = (d[5 + r * 4] << 8) | d[6 + r * 4];
+      for (let c = 0; c < 4; c++) cols[c] = (d[5 + (6 + c) * 4] << 8) | d[6 + (6 + c) * 4];
+      let mx = 1;
+      const grid = [];
+      for (let r = 0; r < 6; r++) for (let c = 0; c < 4; c++) {
+        const v = all > 0 ? Math.round((rows[r] * cols[c]) / all) : 0;   /* 行×列/全开 估能量 */
+        grid[r * 4 + c] = v; if (v > mx) mx = v;
       }
-      const g = (v) => HEAT[Math.min(HEAT.length - 1, Math.round((v / mx) * (HEAT.length - 1)))];
-      let html = `<p class="hint">SPAD 光斑 6 行 × 4 列 · 最大能量 ${mx} · 数字=能量，小字=距离</p>` +
-        `<table class="echo-table"><thead><tr><th></th><th>C0</th><th>C1</th><th>C2</th><th>C3</th></tr></thead><tbody>`;
-      for (let r = 0; r < 6; r++) {
-        html += `<tr><th>R${r}</th>`;
-        for (let c = 0; c < 4; c++) {
-          const cell = cells[r * 4 + c] || { engy: 0, dist: 0 };
-          html += `<td style="background:${g(cell.engy)};color:${cell.engy > mx * 0.55 ? "#fff" : "#111"};text-align:center;padding:6px">` +
-            `${cell.engy}<br><small>${cell.dist ? (cell.dist / 100).toFixed(2) + "m" : "—"}</small></td>`;
+      spotBox.innerHTML =
+        `<p class="hint">全开能量 ${all} · 最大值 ${mx}（行×列÷全开 估计单格）</p>
+         <div class="spotWrap"><canvas id="bdSpotCv" style="width:360px;height:270px;border-radius:10px"></canvas>
+         <div><div class="spotGrid" id="bdSpotGrid"></div>
+         <p class="hint" style="margin-top:10px">实测行 / 列能量</p>
+         <div id="bdSpotBars" style="font-size:12px;font-variant-numeric:tabular-nums"></div></div></div>`;
+      const cv = $("bdSpotCv");
+      const ctx0 = cv && typeof cv.getContext === "function" ? cv.getContext("2d") : null;
+      if (cv && ctx0) {
+        const W = 360, H = 270, SW = 4, SH = 6;
+        cv.width = W; cv.height = H;
+        const ctx = ctx0, img = ctx.createImageData(W, H);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const fx = (x / (W - 1)) * (SW - 1), fy = (y / (H - 1)) * (SH - 1);
+            const x0 = Math.floor(fx), y0 = Math.floor(fy);
+            const x1 = Math.min(SW - 1, x0 + 1), y1 = Math.min(SH - 1, y0 + 1);
+            const ax = fx - x0, ay = fy - y0;
+            const v = grid[y0 * 4 + x0] * (1 - ax) * (1 - ay) + grid[y0 * 4 + x1] * ax * (1 - ay) +
+                      grid[y1 * 4 + x0] * (1 - ax) * ay + grid[y1 * 4 + x1] * ax * ay;
+            const t = Math.min(1, v / mx);
+            const [r0, g0, b0] = heatRGB(t);
+            const o = (y * W + x) * 4;
+            img.data[o] = r0; img.data[o + 1] = g0; img.data[o + 2] = b0; img.data[o + 3] = 255;
+          }
         }
-        html += "</tr>";
+        ctx.putImageData(img, 0, 0);
       }
-      spadBox.innerHTML = html + "</tbody></table>";
+      const gEl = $("bdSpotGrid");
+      if (gEl) {
+        let html = `<div></div>` + [0, 1, 2, 3].map((c) => `<div class="spotLbl">C${c}</div>`).join("");
+        for (let r = 0; r < 6; r++) {
+          html += `<div class="spotLbl">R${r}</div>`;
+          for (let c = 0; c < 4; c++) {
+            const v = grid[r * 4 + c], t = Math.min(1, v / mx);
+            const [rr, gg, bb] = heatRGB(t);
+            html += `<div class="spotCell" style="background:rgb(${rr},${gg},${bb});color:${t > 0.55 ? "#fff" : "#0b1220"}"><b>${v}</b></div>`;
+          }
+        }
+        gEl.innerHTML = html;
+      }
+      const bEl = $("bdSpotBars");
+      if (bEl) {
+        const bar = (name, v) => {
+          const t = Math.min(1, v / Math.max(1, Math.max(...rows, ...cols)));
+          const [rr, gg, bb] = heatRGB(t);
+          return `<div style="display:flex;align-items:center;gap:6px;margin:2px 0"><span style="width:26px;color:#6b7280">${name}</span>` +
+            `<span style="flex:1;height:8px;border-radius:4px;background:#eef1f6;overflow:hidden"><i style="display:block;height:8px;width:${(t * 100).toFixed(0)}%;background:rgb(${rr},${gg},${bb})"></i></span>` +
+            `<span style="width:52px;text-align:right">${v}</span></div>`;
+        };
+        bEl.innerHTML = rownames.map((n, r) => bar(n, rows[r])).join("") + colnames.map((n, c) => bar(n, cols[c])).join("");
+      }
+      feedback = "光斑已收到";
     }
-    if (cmd.code === CMD.INFO && d.length >= 7 && spadBox) {
+    if (cmd.code === CMD.INFO && d.length >= 7 && infoBox) {
       const tdc = ((d[1] << 8) | d[2]) / 100;
       const shots = (d[6] | (d[7] << 8));
-      spadBox.innerHTML = `<p class="hint">当前档位：RES${d[0]} · TDC ${tdc.toFixed(4)} cm/格 · StartDelay ${d[3]} · 电压 ${(d[4] << 8) | d[5]} mV · 每批 ${shots} 发 · 帧 ${(d[8] | (d[9] << 8))}</p>`;
+      infoBox.innerHTML = `<p class="hint">当前档位：RES${d[0]} · TDC ${tdc.toFixed(4)} cm/格 · StartDelay ${d[3]} · 电压 ${(d[4] << 8) | d[5]} mV · 每批 ${shots} 发 · 帧 ${(d[8] | (d[9] << 8))}</p>`;
       feedback = "参数已收到";
     }
-    if (cmd.code === CMD.HIST && histCmdTable) {
+    if (cmd.code === CMD.HIST && histBox) {
       const slices = tunnel.state.histCmdSlices;
-      if (!slices || !slices.some(Boolean)) { histCmdTable.innerHTML = `<p class="hint">等直方图回包…</p>`; return; }
-      const g = tunnel.state.histCmd || { res: 0, tdcCm: 0.0416378, sd: 0 };
+      if (!slices || !slices.some(Boolean)) { histBox.innerHTML = `<p class="hint">等直方图回包…</p>`; return; }
+      const g = tunnel.state.histCmd || { res: 0, tdcCm: 4.16378, sd: 0 };
       const step = Math.pow(2, g.res) * g.tdcCm / 100, off = g.sd * 32 * g.tdcCm / 100;
       const pts = [];
       for (let s = 0; s < 4; s++) {
         const bu = slices[s]; if (!bu) continue;
         for (let i = 0; i < bu.length; i++) {
           if (!bu[i]) continue;
-          pts.push({ p: s * 128 + i, m: (s * 128 + i) * 4 * step + off, v: Math.round(Math.pow(bu[i] * 0.6318, 2)), b8: bu[i] });
+          const bin = (s * 128 + i) * 4;
+          pts.push({ p: s * 128 + i, m: bin * step + off, v: Math.round(Math.pow(bu[i] * 0.6318, 2)), b8: bu[i] });
         }
       }
-      if (!pts.length) { histCmdTable.innerHTML = `<p class="hint">直方图全 0（这一帧没有回波？）</p>`; return; }
-      const top = Math.max(...pts.map((q) => q.v));
-      histCmdTable.innerHTML = `<p class="hint">直方图（抽帧4，每点覆盖 4 格）· ${pts.length} 点 · 峰值 ${top} · 每点 ${(step * 400).toFixed(1)} cm</p>` +
-        `<div style="max-height:280px;overflow:auto"><table class="echo-table"><thead><tr><th>点号</th><th>距离 m</th><th>计数</th><th>原始 b8</th></tr></thead><tbody>` +
-        pts.sort((a, b) => a.p - b.p).map((q) => `<tr${q.v === top ? ' style="font-weight:700;background:#eef3ff"' : ""}><td>${q.p}</td><td>${q.m.toFixed(2)}</td><td>${q.v}</td><td>${q.b8}</td></tr>`).join("") +
-        `</tbody></table></div>`;
+      if (!pts.length) { histBox.innerHTML = `<p class="hint">直方图全 0（这一帧没有回波？）</p>`; return; }
+      const spanM = 512 * 4 * step;
+      histBox.innerHTML =
+        `<canvas id="bdHistCv" class="histCv"></canvas>
+         <div class="histLegend"><span>每点 ${(step * 400).toFixed(1)} cm</span><span>量程 ${spanM.toFixed(0)} m</span>
+         <span id="bdHistPeaks"></span></div>
+         <details style="margin-top:8px"><summary class="hint">数值表（点号 / 距离 / 计数）</summary>
+         <div style="max-height:260px;overflow:auto"><table class="echo-table"><thead><tr><th>点号</th><th>距离 m</th><th>计数</th></tr></thead><tbody>` +
+        pts.map((q) => `<tr><td>${q.p}</td><td>${q.m.toFixed(2)}</td><td>${q.v}</td></tr>`).join("") +
+        `</tbody></table></div></details>`;
+      drawHistCanvas("bdHistCv", pts, histZoom, histLog);
+      const top = [...pts].sort((a, b) => b.v - a.v).slice(0, 3);
+      const pk = $("bdHistPeaks");
+      if (pk) pk.innerHTML = "峰值：" + top.map((q) => `${q.m.toFixed(2)} m(${q.v})`).join(" · ");
     }
   }
 

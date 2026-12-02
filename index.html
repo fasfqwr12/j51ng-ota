@@ -8,7 +8,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
 <link rel="apple-touch-icon" href="./assets/icon-192.png">
-<link rel="stylesheet" href="./src/app.css?v=50">
+<link rel="stylesheet" href="./src/app.css?v=51">
 </head>
 <body>
 
@@ -225,13 +225,36 @@
       </div>
       <p class="meta" id="bdTunStatus" role="status">空闲（未进入调试）</p>
       <pre class="meta" id="bdTunLog" style="max-height:220px;overflow:auto;white-space:pre-wrap"></pre>
-      <div class="row" style="margin:6px 0;gap:6px">
-        <button id="bdTunInfo" title="读取当前档位参数（分辨率/TDC/电压/发数）">取参数</button>
-        <button id="bdTunHistCmd" title="抓一帧直方图：抽帧4，512点，4片">抓直方图(抽帧4)</button>
-        <button id="bdTunSpad" title="扫 6×4=24 像素光斑，约 72 ms">扫光斑 6×4</button>
+      <div class="tunTabs" id="bdTunTabs">
+        <button class="on" data-tun="info">参数</button>
+        <button data-tun="spad">光斑 6×4</button>
+        <button data-tun="hist">直方图</button>
       </div>
-      <div id="bdTunSpadBox"></div>
-      <div id="bdTunHistTable"></div>
+      <div class="tunPane" data-pane="info">
+        <div class="row" style="gap:6px;margin-bottom:8px">
+          <button class="primary" id="bdTunInfo">取参数</button>
+          <span class="hint">设备放着不动也能读，不用按测距</span>
+        </div>
+        <div id="bdTunSpadBox"></div>
+      </div>
+      <div class="tunPane" data-pane="spad" hidden>
+        <div class="row" style="gap:6px;margin-bottom:8px">
+          <button class="primary" id="bdTunSpad">扫光斑</button>
+          <span class="hint">6 行 + 4 列 + 全开，共 11 次；亮=能量高</span>
+        </div>
+        <div id="bdTunSpotView"></div>
+      </div>
+      <div class="tunPane" data-pane="hist" hidden>
+        <div class="row" style="gap:6px;margin-bottom:8px">
+          <button class="primary" id="bdTunHistCmd">抓直方图</button>
+          <span style="width:8px"></span>
+          <button class="tunZoom on" data-z="10">0–10 m</button>
+          <button class="tunZoom" data-z="30">0–30 m</button>
+          <button class="tunZoom" data-z="0">全量</button>
+          <button class="tunZoom" data-z="log-y">对数纵轴</button>
+        </div>
+        <div id="bdTunHistView"></div>
+      </div>
       <div id="bdTunTable"></div>
       <div id="bdTunPlot"></div>
     </section>
