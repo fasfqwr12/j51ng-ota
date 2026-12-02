@@ -225,6 +225,13 @@
       </div>
       <p class="meta" id="bdTunStatus" role="status">空闲（未进入调试）</p>
       <pre class="meta" id="bdTunLog" style="max-height:220px;overflow:auto;white-space:pre-wrap"></pre>
+      <div class="row" style="margin:6px 0;gap:6px">
+        <button id="bdTunInfo" title="读取当前档位参数（分辨率/TDC/电压/发数）">取参数</button>
+        <button id="bdTunHistCmd" title="抓一帧直方图：抽帧4，512点，4片">抓直方图(抽帧4)</button>
+        <button id="bdTunSpad" title="扫 6×4=24 像素光斑，约 72 ms">扫光斑 6×4</button>
+      </div>
+      <div id="bdTunSpadBox"></div>
+      <div id="bdTunHistTable"></div>
       <div id="bdTunTable"></div>
       <div id="bdTunPlot"></div>
     </section>

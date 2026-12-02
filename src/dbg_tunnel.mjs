@@ -18,6 +18,7 @@ export const CAP_HIST = 0x04, HB_BYTES = 26, ACC_BYTES = 2 + 26 + RAW161_BYTES; 
 export const T = {
   OPEN: 0x1, READY: 0x2, CLOSE: 0x3, ACK: 0x4, ALIVE: 0x5,
   MEAS: 0x6, TEXT: 0x7, HIST_REQ: 0x8, HIST_SEG: 0x9, HIST_END: 0xa, HIST_DS: 0xb, HIST_STATE: 0xc, HIST_ACC: 0xd,
+  CMD: 0xe, RSP: 0xf,
 };
 
 export const MF = {
@@ -29,6 +30,12 @@ export const CAP_SWEEP_FINAL = 0x08, FINAL_BYTES = 34;
 export const WHY = { LIB: 1, FB2: 2, LOW_RAW: 3, SHAPE: 4, LOW_LIB: 5, LIMIT: 6, FAULT: 7, NO_SAMPLE: 8, OFFSET: 9,
   SOFT: 10, NO_PEAK: 11, TIMEOUT: 12, NO_LIB: 13, LOW_SNR: 14, GRAPH: 15 };
 export const FINAL_ID = 1;
+
+/* 免会话命令：一问一答 */
+export const CMD = { HIST: 0x01, SPAD: 0x02, INFO: 0x03 };
+export function cmdCommand(session, code) {
+  return makeFrame(T.CMD, session, 0, new Uint8Array([code & 0xff]));
+}
 const MEAS_BYTES = 22, BATCH_HEADER = 2 + HB_BYTES;
 
 /** 一批 161 B 局部原图 → 实际收到的点。重叠窗取最大，没收到的 bin 不补零。 */
@@ -152,7 +159,7 @@ export function createTunnel() {
     const p = f.slice(10, 10 + plen);
     const session = f[5] | (f[6] << 8);
     state.lastFrame = Date.now();
-    if (state.ready && type !== T.READY && session !== state.session) return;
+    if (state.ready && type !== T.READY && type !== T.RSP && session !== state.session) return;
     updates.status++;
     switch (type) {
       case T.READY:
@@ -236,6 +243,22 @@ export function createTunnel() {
           updates.log++;
           log.push(`[全图] 帧#${no} ${g.hist.length} 点 · 每点 ${g.histPpb} bin · RES${g.histRes} · 峰 bin${g.histPeak}(${(g.histPeak * Math.pow(2, g.histRes) * g.histTdc / 100).toFixed(2)} m)`);
         }
+        updates.data++;
+        break;
+      }
+      case T.RSP: {
+        if (!plen) break;
+        const code = p[0] & 0x7f;
+        state.cmd = { code, at: Date.now(), data: p.slice(1) };
+        if (code === CMD.HIST && p.length > 17) {
+          const slice = p[1], n = (p[2] << 8) | p[3];
+          const g = { res: p[4], tdcCm: ((p[5] << 8) | p[6]) / 100, sd: p[7] };
+          state.histCmd = g;
+          if (!state.histCmdSlices) state.histCmdSlices = [];
+          state.histCmdSlices[slice] = p.slice(16, 16 + n);
+        }
+        if (code === CMD.SPAD || code === CMD.INFO) { state.histCmdSlices = null; }
+        logLine(`[CMD] ${code === CMD.HIST ? "直方图" : code === CMD.SPAD ? "SPAD光斑" : code === CMD.INFO ? "参数" : "0x" + code.toString(16)} 回包 ${p.length - 1} B`);
         updates.data++;
         break;
       }

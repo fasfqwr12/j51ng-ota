@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY } from "./dbg_tunnel.mjs?v=23";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY, CMD, cmdCommand } from "./dbg_tunnel.mjs?v=24";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */
@@ -124,6 +124,75 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     } catch (e) { feedback = `抓图命令发送失败：${e.message}`; }
     finally { busy = false; render(); }
   });
+
+  /* ---------------- 免会话命令：SPAD 6x4 光斑 / 直方图 / 参数 ---------------- */
+  const spadBox = $("bdTunSpadBox"), histCmdTable = $("bdTunHistTable");
+  const HEAT = ["#ffffff", "#dbeafe", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
+
+  async function sendCmd(code) {
+    if (!tunnel.state.active) { feedback = "先点“进入调试”，再发命令"; render(); return; }
+    try {
+      if (code === CMD.HIST) tunnel.state.histCmdSlices = null;
+      await sendFrame(DBG_TUN_APP, cmdCommand(session || tunnel.state.session, code));
+      feedback = code === CMD.SPAD ? "光斑扫描中（约 72 ms）…" : "命令已发，等回包…";
+    } catch (e) { feedback = `命令发送失败：${e.message}`; }
+    render();
+  }
+  $("bdTunSpad")?.addEventListener("click", () => sendCmd(CMD.SPAD));
+  $("bdTunHistCmd")?.addEventListener("click", () => sendCmd(CMD.HIST));
+  $("bdTunInfo")?.addEventListener("click", () => sendCmd(CMD.INFO));
+
+  function renderCmd() {
+    const cmd = tunnel.state.cmd;
+    if (!cmd || !cmd.data) return;
+    const d = cmd.data;
+    if (cmd.code === CMD.SPAD && d.length >= 144 && spadBox) {
+      const cells = []; let mx = 1;
+      for (let i = 0; i < 24; i++) {
+        const o = i * 6;
+        const cell = { engy: (d[o] << 8) | d[o + 1], snr: d[o + 2], dist: (d[o + 3] << 8) | d[o + 4] };
+        cells[d[o + 5]] = cell;
+        if (cell.engy > mx) mx = cell.engy;
+      }
+      const g = (v) => HEAT[Math.min(HEAT.length - 1, Math.round((v / mx) * (HEAT.length - 1)))];
+      let html = `<p class="hint">SPAD 光斑 6 行 × 4 列 · 最大能量 ${mx} · 数字=能量，小字=距离</p>` +
+        `<table class="echo-table"><thead><tr><th></th><th>C0</th><th>C1</th><th>C2</th><th>C3</th></tr></thead><tbody>`;
+      for (let r = 0; r < 6; r++) {
+        html += `<tr><th>R${r}</th>`;
+        for (let c = 0; c < 4; c++) {
+          const cell = cells[r * 4 + c] || { engy: 0, dist: 0 };
+          html += `<td style="background:${g(cell.engy)};color:${cell.engy > mx * 0.55 ? "#fff" : "#111"};text-align:center;padding:6px">` +
+            `${cell.engy}<br><small>${cell.dist ? (cell.dist / 100).toFixed(2) + "m" : "—"}</small></td>`;
+        }
+        html += "</tr>";
+      }
+      spadBox.innerHTML = html + "</tbody></table>";
+    }
+    if (cmd.code === CMD.INFO && d.length >= 7 && spadBox) {
+      const tdc = ((d[1] << 8) | d[2]) / 100;
+      spadBox.innerHTML = `<p class="hint">当前档位：RES${d[0]} · TDC ${tdc.toFixed(4)} cm/格 · StartDelay ${d[3]} · 电压 ${(d[4] << 8) | d[5]} mV · 每批 ${d[6]} 发</p>`;
+    }
+    if (cmd.code === CMD.HIST && histCmdTable) {
+      const slices = tunnel.state.histCmdSlices;
+      if (!slices || !slices.some(Boolean)) { histCmdTable.innerHTML = `<p class="hint">等直方图回包…</p>`; return; }
+      const g = tunnel.state.histCmd || { res: 0, tdcCm: 0.0416378, sd: 0 };
+      const step = Math.pow(2, g.res) * g.tdcCm / 100, off = g.sd * 32 * g.tdcCm / 100;
+      const pts = [];
+      for (let s = 0; s < 4; s++) {
+        const bu = slices[s]; if (!bu) continue;
+        for (let i = 0; i < bu.length; i++) {
+          if (!bu[i]) continue;
+          pts.push({ p: s * 128 + i, m: (s * 128 + i) * 4 * step + off, v: Math.round(Math.pow(bu[i] * 0.6318, 2)), b8: bu[i] });
+        }
+      }
+      if (!pts.length) { histCmdTable.innerHTML = `<p class="hint">直方图全 0（这一帧没有回波？）</p>`; return; }
+      const top = Math.max(...pts.map((q) => q.v));
+      histCmdTable.innerHTML = `<p class="hint">直方图（抽帧4，每点覆盖 4 格）· ${pts.length} 点 · 峰值 ${top} · 每点 ${(step * 400).toFixed(1)} cm</p>` +
+        `<div style="max-height:280px;overflow:auto"><table class="echo-table"><thead><tr><th>点号</th><th>距离 m</th><th>计数</th><th>原始 b8</th></tr></thead><tbody>` +
+        pts.sort((a, b) => a.p - b.p).map((q) => `<tr${q.v === top ? ' style="font-weight:700;background:#eef3ff"' : ""}><td>${q.p}</td><td>${q.m.toFixed(2)}</td><td>${q.v}</td><td>${q.b8}</td></tr>`).join("") +
+        `</tbody></table></div>`;
+    }
+  }
 
   /* 全图和局部图一起导出，同帧同段同批只留一份；缺失的格留空。 */
   $("bdTunExport")?.addEventListener("click", () => {
@@ -503,6 +572,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       drawFigure(local?.points.some((p) => p.m <= MAX_M) ? local : full ?? backup ?? local ??
         (fnv?.final ? { final: fnv.final, points: [] } : null));
     }
+    renderCmd();
   }
 
   let autoFollow = true;
