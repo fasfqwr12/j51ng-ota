@@ -135,8 +135,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     try {
       if (code === CMD.HIST) tunnel.state.histCmdSlices = null;
       await sendFrame(DBG_TUN_APP, cmdCommand(session || tunnel.state.session, code));
-      cmdPending = { code, at: Date.now() };
-      feedback = "命令已发，等回包…";
+      const waitMs = code === CMD.INFO ? 2000 : code === CMD.SPAD ? 4000 : 12000;
+      cmdPending = { code, at: Date.now(), waitMs };
+      feedback = code === CMD.SPAD ? "光斑扫描中（24 格，约 0.2 s）…"
+               : code === CMD.HIST ? "直方图采集中（4 片逐片回）…" : "命令已发，等回包…";
     } catch (e) { feedback = `命令发送失败：${e.message}`; }
     render();
   }
@@ -148,7 +150,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     const cmd = tunnel.state.cmd;
     if (cmdPending) {
       if (cmd && cmd.at >= cmdPending.at) cmdPending = null;
-      else if (Date.now() - cmdPending.at > 2000) {
+      else if (Date.now() - cmdPending.at > cmdPending.waitMs) {
         feedback = `未收到应答（超时 ${((Date.now() - cmdPending.at) / 1000).toFixed(1)} s）`;
         cmdPending = null;
       }
