@@ -240,3 +240,16 @@ button.soft{background:transparent}
 .spotCell b{font-size:12px}
 .spotLbl{font-size:10.5px;color:#8a94a3;text-align:center}
 .histCv{width:100%;height:260px;display:block;border-radius:8px}
+
+/* ---------- 顶部 tab 栏（原来完全没样式，靠默认 button 撑） ---------- */
+.tabs{position:sticky;top:0;z-index:18;background:color-mix(in srgb,var(--bg) 90%,transparent);
+  backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
+.tabs .inner{max-width:760px;margin:0 auto;padding:6px 14px;display:flex;gap:6px;overflow-x:auto}
+.tab{border:1px solid var(--line2);background:var(--card2);color:var(--muted);
+  font:600 13px/1 inherit;padding:8px 14px;border-radius:10px;white-space:nowrap;cursor:pointer}
+.tab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.tab:active{transform:translateY(1px)}
+@media (max-width:640px){
+  .tabs .inner{padding:6px 10px}
+  .tab{padding:8px 11px;font-size:12.5px}
+}
