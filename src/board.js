@@ -1,7 +1,7 @@
 import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=12";
 import { bindEchoPanel } from "./echo_panel.mjs?v=12";
 import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=26";
-import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=45";
+import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=46";
 
 /* ============================================================
  * board.js —— 「测距板」tab：实时监控 + 下发
@@ -295,7 +295,7 @@ import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=45";
     }
 
     /* tab 切换 */
-    const panes = { ota: $("pane-ota"), board: $("pane-board"), rod: $("pane-rod"), docs: $("pane-docs") };
+    const panes = { ota: $("pane-ota"), board: $("pane-board"), dbg: $("pane-dbg"), rod: $("pane-rod"), docs: $("pane-docs") };
     const dock = document.querySelector(".dock");   /* 底部升级操作栏只在「升级」页出现 */
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => {

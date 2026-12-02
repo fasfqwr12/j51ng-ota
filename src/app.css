@@ -216,3 +216,13 @@ button.soft{background:transparent}
   #bdTunPlot{width:100%!important;min-width:0!important;flex:0 0 auto!important}
   #bdTunPlot canvas{width:100%!important;height:220px!important}
 }
+
+@media (max-width:640px){
+  /* 调试页单独成 tab 后，按钮要够大、别挤成小方块 */
+  #bdTunnel{padding:12px 12px 16px}
+  #bdTunnel h3{font-size:15px;margin:0 0 10px}
+  #bdTunnel .row{gap:8px}
+  #bdTunnel .row>button{flex:1 1 auto;min-width:calc(50% - 6px);padding:10px 6px;font-size:13px}
+  #bdTunTabs button{flex:1 1 0;padding:10px 4px;font-size:13px}
+  .tunPane .hint{display:block;margin-top:4px;line-height:1.5}
+}

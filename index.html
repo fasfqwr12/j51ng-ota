@@ -8,7 +8,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
 <link rel="apple-touch-icon" href="./assets/icon-192.png">
-<link rel="stylesheet" href="./src/app.css?v=54">
+<link rel="stylesheet" href="./src/app.css?v=55">
 </head>
 <body>
 
@@ -29,8 +29,9 @@
   <div class="inner">
     <button class="tab on" data-tab="ota">升级</button>
     <button class="tab" data-tab="board">测距板</button>
+    <button class="tab" data-tab="dbg">调试</button>
     <button class="tab" data-tab="rod">杆包</button>
-        <button class="tab" data-tab="docs">资料</button>
+    <button class="tab" data-tab="docs">资料</button>
   </div>
 </div>
 
@@ -214,6 +215,31 @@
     <details id="bdEchoRules" hidden><summary>测距阶段与门槛</summary><p class="hint" id="bdEchoRulesText"></p></details>
     <div id="bdEchoPlot"></div>
 
+
+    <div class="echo-table" id="bdEchoTable" hidden>
+      <table><thead><tr><th>帧</th><th>相对 ms</th><th>峰</th><th>距离 m</th><th>SNR</th><th>Engy</th><th>锁旗判定</th><th>采测 ms</th><th>实际经过阶段</th><th>回波来源</th><th>主扫档／结束原因</th><th title="S0 总批数；S1 命中批次 @ 进入 S1 时刻 + S1 用时（ms）">分段耗时</th></tr></thead><tbody id="bdEchoRows"></tbody></table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec"><span class="n">D</span><h2>原始帧</h2>
+      <span class="tail"><button id="bdClr" style="padding:4px 9px;font-size:11.5px">清空</button></span></div>
+    <div class="bdlog" id="bdLog"></div>
+  </div>
+
+  <div style="height:8px"></div>
+</div>
+
+<div class="dock">
+  <div class="inner">
+    <button class="primary" id="btnGo" disabled>开始升级</button>
+    <button class="ghost" id="btnApiGo" disabled hidden>本地快速升级</button>
+    <button class="ghost" id="btnStop" disabled>中止</button>
+  </div>
+</div>
+
+<!-- ================= 杆包：自定义 Pro（第 5 档推荐杆模型） ================= -->
+<div class="wrap" id="pane-dbg" hidden>
     <!-- 调试直通：不用串口，直接看主控日志/逐批过程/直方图 -->
     <section id="bdTunnel" class="tunnel">
       <h3>调试直通（蓝牙看日志与直方图）</h3>
@@ -259,29 +285,8 @@
         <div id="bdTunPlot"></div>
       </div>
     </section>
-    <div class="echo-table" id="bdEchoTable" hidden>
-      <table><thead><tr><th>帧</th><th>相对 ms</th><th>峰</th><th>距离 m</th><th>SNR</th><th>Engy</th><th>锁旗判定</th><th>采测 ms</th><th>实际经过阶段</th><th>回波来源</th><th>主扫档／结束原因</th><th title="S0 总批数；S1 命中批次 @ 进入 S1 时刻 + S1 用时（ms）">分段耗时</th></tr></thead><tbody id="bdEchoRows"></tbody></table>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="sec"><span class="n">D</span><h2>原始帧</h2>
-      <span class="tail"><button id="bdClr" style="padding:4px 9px;font-size:11.5px">清空</button></span></div>
-    <div class="bdlog" id="bdLog"></div>
-  </div>
-
-  <div style="height:8px"></div>
 </div>
 
-<div class="dock">
-  <div class="inner">
-    <button class="primary" id="btnGo" disabled>开始升级</button>
-    <button class="ghost" id="btnApiGo" disabled hidden>本地快速升级</button>
-    <button class="ghost" id="btnStop" disabled>中止</button>
-  </div>
-</div>
-
-<!-- ================= 杆包：自定义 Pro（第 5 档推荐杆模型） ================= -->
 <div class="wrap" id="pane-rod" hidden>
 
   <div class="card">
