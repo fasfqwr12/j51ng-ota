@@ -74,6 +74,7 @@ function devInfo(t){
 const u16 = n => new Uint8Array([(n>>8)&255, n&255]);
 const u32 = n => new Uint8Array([(n>>>24)&255,(n>>>16)&255,(n>>>8)&255,n&255]);
 const rd16 = (b,o) => (b[o]<<8)|b[o+1];
+const rd32 = (b,o) => (((b[o]<<24)|(b[o+1]<<16)|(b[o+2]<<8)|b[o+3])>>>0);
 
 /* ---------------- 日志 / UI ---------------- */
 let __lastLogMsg="", __lastLogAt=0, __lastLogRepeat=0;
@@ -1105,14 +1106,25 @@ async function startUpgrade(){
     log(`[1b] 分包 pkt=${pkt} B × ${total}（设备 maxpkt=${devMax||"?"}）`,"dim");
     $("sPkt").textContent = `0/${total}`;
 
-    /* 容量闸门：按"目标自己的"可用容量判，不能拿 S 的容量去卡 M/R。
-     * S 用设备自报（无暂存，镜像直接写 APP 区）；M 用 APP 区上限；
-     * R 不由本工具定义，交给雷达板自己在 0x0201 校验。 */
-    const CAP = { S: st0 ? st0.capacity : 0, M: 0x1C000, R: 0 };
+    /* 容量闸门：只认设备自己报的数，上位机里不写死任何分区大小。
+     * 镜像多大来自 META（build 脚本写进去的 base + size），能装多大只有设备的
+     * Boot 知道（握手 dualbuf）。设备没报就不在这拦，交给它在 0x0201 自己判。
+     * 这里保留的唯一理由是"提前失败"——握手之后设备可能已经预擦扇区。 */
+    const devDual = r.length>=27 ? rd32(r,23) : 0;
+    const mImg = parseMeta(img);
+    const CAP = { S: st0 ? st0.capacity : 0, M: devDual, R: 0 };
     const capDev = CAP[target] || 0;
-    if(capDev && img.length > capDev)
-      throw new Error(`镜像 ${img.length} B 超过 ${target} 可用容量 ${capDev} B，已停止（未发参数）`);
-    log(`[1c] 容量闸门：${img.length} B ≤ ${capDev ? capDev+" B" : "目标自校验"}（${target}）`,"dim");
+    if(capDev && img.length > capDev){
+      let extra = "";
+      if(mImg && mImg.base){
+        const endImg = mImg.base + img.length, endCap = mImg.base + capDev;
+        extra = `\n镜像占 0x${h(mImg.base)}–0x${h(endImg-1)}，设备分区只到 0x${h(endCap-1)}，超出 ${endImg-endCap} B。`
+              + `\n设备 Boot 分区 = 0x${capDev.toString(16).toUpperCase()}（握手 dualbuf）；`
+              + `装不下要先 SWD 烧新 Boot，烧完 KV 区位置变了，需重新标定。`;
+      }
+      throw new Error(`镜像 ${img.length} B 超过设备上报的 ${target} 容量 ${capDev} B，已停止（未发参数）。${extra}`);
+    }
+    log(`[1c] 容量闸门：${img.length} B ≤ ${capDev ? capDev+" B（设备上报）" : "目标自校验"}（${target}）`,"dim");
 
     stage("擦除目标 APP 区");
     const sha=await sha256(img);
