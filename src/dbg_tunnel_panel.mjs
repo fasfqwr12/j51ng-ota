@@ -297,7 +297,13 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       if (!pts.length) return;
       drawFigure({ points: pts, frameNo: "cmd", step, tdcCm: g.tdcCm, distCm: 0, clipped });
       const top3 = [...pts].sort((a, b) => b.val - a.val).slice(0, 3);
-      if (histBox) histBox.innerHTML = `<p class="hint">每点 ${(step * 400).toFixed(1)} cm · 量程 ${fullSpan.toFixed(0)} m · 当前 ${spanM.toFixed(0)} m · 峰值 ${top3.map((q) => `${q.m.toFixed(2)}m(${q.val})`).join(" · ")}${clipped ? ` · ${clipped} 点封顶` : ""}</p>`;
+      const got = slices.filter(Boolean).length;
+      let lastM = 0;
+      for (const q of pts) if (q.val > 0) lastM = q.m;
+      const tail = lastM > 0 && lastM < fullSpan * 0.98
+        ? ` · <b>${lastM.toFixed(0)} m 之后无计数</b>（不是丢包）` : "";
+      const warn = got < 4 ? ` · <b style="color:#c0392b">只收到 ${got}/4 片</b>` : "";
+      if (histBox) histBox.innerHTML = `<p class="hint">每点 ${(step * 400).toFixed(1)} cm（${(step * 400 > 100 ? "分辨率不是 RES0，说明烧的还是旧固件" : "抽帧 4 格取最大")}）· 量程 ${fullSpan.toFixed(0)} m · 当前 ${spanM.toFixed(0)} m${warn}${tail}<br>峰值 ${top3.map((q) => `${q.m.toFixed(2)}m(${q.val})`).join(" · ")}${clipped ? ` · ${clipped} 点封顶` : ""}</p>`;
     }
 
   }
