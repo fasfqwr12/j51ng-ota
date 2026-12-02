@@ -38,52 +38,6 @@ function heatRGB(t) {
 const rownames = ["R0", "R1", "R2", "R3", "R4", "R5"];
 const colnames = ["C0", "C1", "C2", "C3"];
 
-/* 直方图画布：按当前缩放画柱，可选对数纵轴 */
-function drawHistCanvas(id, pts, zoomM, logY) {
-  const cv = document.getElementById(id);
-  if (!cv) return;
-  const W = cv.clientWidth || 640, H = cv.clientHeight || 260;
-  cv.width = W; cv.height = H;
-  const ctx = typeof cv.getContext === "function" ? cv.getContext("2d") : null;
-  if (!ctx) return;
-  ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 0, W, H);
-  const vis = zoomM > 0 ? pts.filter((q) => q.m <= zoomM) : pts;
-  if (!vis.length) return;
-  let maxV = 1;
-  for (const q of vis) if (q.v > maxV) maxV = q.v;
-  const top = logY ? Math.log10(maxV + 1) : maxV;
-  const yOf = (v) => logY ? (1 - Math.log10(v + 1) / top) : (1 - v / top);
-  const L = 52, R = 12, T = 12, B = 26;
-  const pw = W - L - R, ph = H - T - B;
-  const xMin = vis[0].m, xMax = vis[vis.length - 1].m || 1;
-  const xOf = (m) => L + ((m - xMin) / Math.max(1e-6, xMax - xMin)) * pw;
-  /* 网格 + 纵轴刻度 */
-  ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.fillStyle = "#94a3b8";
-  ctx.font = "11px system-ui"; ctx.textAlign = "right";
-  for (let k = 0; k <= 4; k++) {
-    const y = T + (ph * k) / 4;
-    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke();
-    const v = logY ? Math.pow(10, top * (1 - k / 4)) - 1 : top * (1 - k / 4);
-    ctx.fillText(Math.round(v) >= 1000 ? (v / 1000).toFixed(1) + "k" : String(Math.round(v)), L - 6, y + 4);
-  }
-  /* 柱 */
-  const bw = Math.max(1, pw / vis.length * 0.9);
-  ctx.fillStyle = "#38bdf8";
-  for (const q of vis) {
-    const y = T + ph * yOf(q.v);
-    ctx.fillRect(xOf(q.m) - bw / 2, y, bw, T + ph - y);
-  }
-  /* 最高三根标字 */
-  const top3 = [...vis].sort((a, b) => b.v - a.v).slice(0, 3);
-  ctx.fillStyle = "#fca5a5"; ctx.textAlign = "center"; ctx.font = "11px system-ui";
-  for (const q of top3) ctx.fillText(q.m.toFixed(2) + "m", Math.min(W - 30, Math.max(L + 20, xOf(q.m))), T + 12);
-  /* 横轴刻度 */
-  ctx.fillStyle = "#94a3b8"; ctx.textAlign = "center";
-  for (let k = 0; k <= 6; k++) {
-    const m = xMin + ((xMax - xMin) * k) / 6;
-    ctx.fillText(m.toFixed(1) + "m", L + (pw * k) / 6, H - 8);
-  }
-}
 export function bindTunnelPanel(tunnel, sendFrame) {
   const box = document.getElementById("bdTunnel");
   if (!box) return;
@@ -91,7 +45,8 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   const openBtn = $("bdTunOpen"), closeBtn = $("bdTunClose"), clearBtn = $("bdTunClear"), histBtn = $("bdTunHist");
   const status = $("bdTunStatus"), logEl = $("bdTunLog"), tableEl = $("bdTunTable"), plotEl = $("bdTunPlot");
   const infoBox = $("bdTunSpadBox"), spotBox = $("bdTunSpotView"), histBox = $("bdTunHistView");
-  let histZoom = 10, histLog = false;
+  $("bdTunSpadT")?.addEventListener("click", () => { spadTrans = !spadTrans; renderCmd(); });
+  let histZoom = 10, histLog = false, spanM = 30, logY = false, spadTrans = true;
 
   const qsa = (sel) => {
     try { return typeof document.querySelectorAll === "function" ? Array.from(document.querySelectorAll(sel) || []) : []; }
@@ -110,9 +65,10 @@ export function bindTunnelPanel(tunnel, sendFrame) {
   for (const btn of qsa(".tunZoom")) {
     btn.addEventListener("click", () => {
       const z = btn.dataset.z;
-      if (z === "log-y") { histLog = !histLog; btn.classList.toggle("on", histLog); }
+      if (z === "log-y") { histLog = !histLog; logY = histLog; btn.classList.toggle("on", histLog); }
       else {
         histZoom = Number(z);
+        spanM = histZoom || 85;
         for (const b2 of qsa(".tunZoom")) if (b2.dataset.z !== "log-y") b2.classList.toggle("on", b2 === btn);
       }
       renderCmd();
@@ -249,62 +205,66 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       for (let r = 0; r < 6; r++) rows[r] = (d[5 + r * 4] << 8) | d[6 + r * 4];
       for (let c = 0; c < 4; c++) cols[c] = (d[5 + (6 + c) * 4] << 8) | d[6 + (6 + c) * 4];
       let mx = 1;
-      const grid = [];
+      const grid = [];                      /* grid[r*4+c]，r=0..5, c=0..3 */
       for (let r = 0; r < 6; r++) for (let c = 0; c < 4; c++) {
-        const v = all > 0 ? Math.round((rows[r] * cols[c]) / all) : 0;   /* 行×列/全开 估能量 */
+        const v = all > 0 ? Math.round((rows[r] * cols[c]) / all) : 0;
         grid[r * 4 + c] = v; if (v > mx) mx = v;
       }
+      /* 显示方向：默认横向（6 列 = R0..R5 横排，4 行 = C0..C3 竖排） */
+      const nx = spadTrans ? 6 : 4, ny = spadTrans ? 4 : 6;
+      const at = (ix, iy) => spadTrans ? grid[ix * 4 + iy] : grid[iy * 4 + ix];
       spotBox.innerHTML =
-        `<p class="hint">全开能量 ${all} · 最大值 ${mx}（行×列÷全开 估计单格）</p>
-         <div class="spotWrap"><canvas id="bdSpotCv" style="width:360px;height:270px;border-radius:10px"></canvas>
+        `<p class="hint">全开能量 ${all} · 最大值 ${mx} · 单格 = 行×列÷全开</p>
+         <div class="spotWrap"><canvas id="bdSpotCv" style="width:${nx * 62}px;height:${ny * 62}px;border-radius:10px"></canvas>
          <div><div class="spotGrid" id="bdSpotGrid"></div>
          <p class="hint" style="margin-top:10px">实测行 / 列能量</p>
          <div id="bdSpotBars" style="font-size:12px;font-variant-numeric:tabular-nums"></div></div></div>`;
       const cv = $("bdSpotCv");
       const ctx0 = cv && typeof cv.getContext === "function" ? cv.getContext("2d") : null;
       if (cv && ctx0) {
-        const W = 360, H = 270, SW = 4, SH = 6;
+        const W = nx * 62, H = ny * 62;
         cv.width = W; cv.height = H;
-        const ctx = ctx0, img = ctx.createImageData(W, H);
+        const img = ctx0.createImageData(W, H);
         for (let y = 0; y < H; y++) {
           for (let x = 0; x < W; x++) {
-            const fx = (x / (W - 1)) * (SW - 1), fy = (y / (H - 1)) * (SH - 1);
+            const fx = (x / (W - 1)) * (nx - 1), fy = (y / (H - 1)) * (ny - 1);
             const x0 = Math.floor(fx), y0 = Math.floor(fy);
-            const x1 = Math.min(SW - 1, x0 + 1), y1 = Math.min(SH - 1, y0 + 1);
+            const x1 = Math.min(nx - 1, x0 + 1), y1 = Math.min(ny - 1, y0 + 1);
             const ax = fx - x0, ay = fy - y0;
-            const v = grid[y0 * 4 + x0] * (1 - ax) * (1 - ay) + grid[y0 * 4 + x1] * ax * (1 - ay) +
-                      grid[y1 * 4 + x0] * (1 - ax) * ay + grid[y1 * 4 + x1] * ax * ay;
-            const t = Math.min(1, v / mx);
-            const [r0, g0, b0] = heatRGB(t);
+            const v = at(x0, y0) * (1 - ax) * (1 - ay) + at(x1, y0) * ax * (1 - ay) +
+                      at(x0, y1) * (1 - ax) * ay + at(x1, y1) * ax * ay;
+            const [r0, g0, b0] = heatRGB(Math.min(1, v / mx));
             const o = (y * W + x) * 4;
             img.data[o] = r0; img.data[o + 1] = g0; img.data[o + 2] = b0; img.data[o + 3] = 255;
           }
         }
-        ctx.putImageData(img, 0, 0);
+        ctx0.putImageData(img, 0, 0);
       }
       const gEl = $("bdSpotGrid");
       if (gEl) {
-        let html = `<div></div>` + [0, 1, 2, 3].map((c) => `<div class="spotLbl">C${c}</div>`).join("");
-        for (let r = 0; r < 6; r++) {
-          html += `<div class="spotLbl">R${r}</div>`;
-          for (let c = 0; c < 4; c++) {
-            const v = grid[r * 4 + c], t = Math.min(1, v / mx);
-            const [rr, gg, bb] = heatRGB(t);
-            html += `<div class="spotCell" style="background:rgb(${rr},${gg},${bb});color:${t > 0.55 ? "#fff" : "#0b1220"}"><b>${v}</b></div>`;
+        gEl.style.gridTemplateColumns = `34px repeat(${nx}, 44px)`;
+        let html = `<div></div>`;
+        for (let ix = 0; ix < nx; ix++) html += `<div class="spotLbl">${spadTrans ? "R" + ix : "C" + ix}</div>`;
+        for (let iy = 0; iy < ny; iy++) {
+          html += `<div class="spotLbl">${spadTrans ? "C" + iy : "R" + iy}</div>`;
+          for (let ix = 0; ix < nx; ix++) {
+            const v = at(ix, iy), tt = Math.min(1, v / mx);
+            const [rr, gg, bb] = heatRGB(tt);
+            html += `<div class="spotCell" style="width:44px;height:44px;background:rgb(${rr},${gg},${bb});color:${tt > 0.55 ? "#fff" : "#0b1220"}"><b>${v}</b></div>`;
           }
         }
         gEl.innerHTML = html;
       }
       const bEl = $("bdSpotBars");
       if (bEl) {
-        const bar = (name, v) => {
-          const t = Math.min(1, v / Math.max(1, Math.max(...rows, ...cols)));
-          const [rr, gg, bb] = heatRGB(t);
-          return `<div style="display:flex;align-items:center;gap:6px;margin:2px 0"><span style="width:26px;color:#6b7280">${name}</span>` +
-            `<span style="flex:1;height:8px;border-radius:4px;background:#eef1f6;overflow:hidden"><i style="display:block;height:8px;width:${(t * 100).toFixed(0)}%;background:rgb(${rr},${gg},${bb})"></i></span>` +
+        const m2 = Math.max(1, Math.max(...rows, ...cols));
+        const bar = (nm, v) => {
+          const tt = Math.min(1, v / m2), [rr, gg, bb] = heatRGB(tt);
+          return `<div style="display:flex;align-items:center;gap:6px;margin:2px 0"><span style="width:26px;color:#6b7280">${nm}</span>` +
+            `<span style="flex:1;height:8px;border-radius:4px;background:#eef1f6;overflow:hidden"><i style="display:block;height:8px;width:${(tt * 100).toFixed(0)}%;background:rgb(${rr},${gg},${bb})"></i></span>` +
             `<span style="width:52px;text-align:right">${v}</span></div>`;
         };
-        bEl.innerHTML = rownames.map((n, r) => bar(n, rows[r])).join("") + colnames.map((n, c) => bar(n, cols[c])).join("");
+        bEl.innerHTML = rows.map((v, r) => bar("R" + r, v)).join("") + cols.map((v, c) => bar("C" + c, v)).join("");
       }
       feedback = "光斑已收到";
     }
@@ -314,35 +274,32 @@ export function bindTunnelPanel(tunnel, sendFrame) {
       infoBox.innerHTML = `<p class="hint">当前档位：RES${d[0]} · TDC ${tdc.toFixed(4)} cm/格 · StartDelay ${d[3]} · 电压 ${(d[4] << 8) | d[5]} mV · 每批 ${shots} 发 · 帧 ${(d[8] | (d[9] << 8))}</p>`;
       feedback = "参数已收到";
     }
-    if (cmd.code === CMD.HIST && histBox) {
+    if (cmd.code === CMD.HIST) {
       const slices = tunnel.state.histCmdSlices;
-      if (!slices || !slices.some(Boolean)) { histBox.innerHTML = `<p class="hint">等直方图回包…</p>`; return; }
+      if (!slices || !slices.some(Boolean)) { if (histBox) histBox.innerHTML = `<p class="hint">等直方图回包…</p>`; return; }
       const g = tunnel.state.histCmd || { res: 0, tdcCm: 4.16378, sd: 0 };
       const step = Math.pow(2, g.res) * g.tdcCm / 100, off = g.sd * 32 * g.tdcCm / 100;
+      const fullSpan = 512 * 4 * step;
+      spanM = histZoom || fullSpan;                 /* 轴永远按档位来，不看数据有几点 */
       const pts = [];
+      let clipped = 0;
       for (let s = 0; s < 4; s++) {
         const bu = slices[s]; if (!bu) continue;
         for (let i = 0; i < bu.length; i++) {
-          if (!bu[i]) continue;
-          const bin = (s * 128 + i) * 4;
-          pts.push({ p: s * 128 + i, m: bin * step + off, v: Math.round(Math.pow(bu[i] * 0.6318, 2)), b8: bu[i] });
+          const b8 = bu[i];
+          if (b8 >= 250) clipped++;
+          pts.push({
+            m: (s * 128 + i) * 4 * step + off, bin: (s * 128 + i) * 4,
+            val: Math.round(Math.pow(b8 * 0.6318, 2)), clipped: b8 >= 250,
+          });
         }
       }
-      if (!pts.length) { histBox.innerHTML = `<p class="hint">直方图全 0（这一帧没有回波？）</p>`; return; }
-      const spanM = 512 * 4 * step;
-      histBox.innerHTML =
-        `<canvas id="bdHistCv" class="histCv"></canvas>
-         <div class="histLegend"><span>每点 ${(step * 400).toFixed(1)} cm</span><span>量程 ${spanM.toFixed(0)} m</span>
-         <span id="bdHistPeaks"></span></div>
-         <details style="margin-top:8px"><summary class="hint">数值表（点号 / 距离 / 计数）</summary>
-         <div style="max-height:260px;overflow:auto"><table class="echo-table"><thead><tr><th>点号</th><th>距离 m</th><th>计数</th></tr></thead><tbody>` +
-        pts.map((q) => `<tr><td>${q.p}</td><td>${q.m.toFixed(2)}</td><td>${q.v}</td></tr>`).join("") +
-        `</tbody></table></div></details>`;
-      drawHistCanvas("bdHistCv", pts, histZoom, histLog);
-      const top = [...pts].sort((a, b) => b.v - a.v).slice(0, 3);
-      const pk = $("bdHistPeaks");
-      if (pk) pk.innerHTML = "峰值：" + top.map((q) => `${q.m.toFixed(2)} m(${q.v})`).join(" · ");
+      if (!pts.length) return;
+      drawFigure({ points: pts, frameNo: "cmd", step, tdcCm: g.tdcCm, distCm: 0, clipped });
+      const top3 = [...pts].sort((a, b) => b.val - a.val).slice(0, 3);
+      if (histBox) histBox.innerHTML = `<p class="hint">每点 ${(step * 400).toFixed(1)} cm · 量程 ${fullSpan.toFixed(0)} m · 当前 ${spanM.toFixed(0)} m · 峰值 ${top3.map((q) => `${q.m.toFixed(2)}m(${q.val})`).join(" · ")}${clipped ? ` · ${clipped} 点封顶` : ""}</p>`;
     }
+
   }
 
   /* 全图和局部图一起导出，同帧同段同批只留一份；缺失的格留空。 */
@@ -587,7 +544,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const pad = { l: 46, r: 10, t: 18, b: 28 };
-    const pts0 = view?.points.filter((q) => q.m <= MAX_M);
+    const pts0 = view?.points.filter((q) => q.m <= spanM);
     if (!pts0 || !pts0.length) {
       ctx.fillStyle = "#8ea1b5"; ctx.font = "13px sans-serif";
       const far = view?.points?.length ? Math.min(...view.points.map((q) => q.m)) : 0;
@@ -607,13 +564,15 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     }
     const top = Math.max(1, ...pts.map((p) => p.peak)) * 1.1;
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
-    const bw = Math.max(1, plotW * (view.step || view.tdcCm / 100) / MAX_M);
-    const xAt = (m) => pad.l + m / MAX_M * plotW;
+    const bw = Math.max(1, plotW * (view.step || view.tdcCm / 100) / spanM);
+    const xAt = (m) => pad.l + m / spanM * plotW;
     const X = (m) => xAt(m);
-    const Y = (v) => pad.t + plotH - (v / top) * plotH;
+    const ltop = Math.log10(top + 1);
+    const Y = (v) => logY ? pad.t + plotH * (1 - Math.log10(v + 1) / ltop)
+                          : pad.t + plotH - (v / top) * plotH;
     ctx.strokeStyle = "#e8eef5"; ctx.fillStyle = "#8ea1b5"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
     for (let g = 0; g <= 4; g++) {
-      const v = (top / 4) * g, y = Y(v);
+      const v = logY ? Math.pow(10, ltop * (1 - g / 4)) - 1 : (top / 4) * g, y = Y(v);
       ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
       ctx.fillText(String(Math.round(v)), 6, y + 3);
     }
@@ -624,7 +583,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     /* 按真实距离落柱：局部窗口之间有缺口就直接留空，绝不补零连成一片。 */
     pts.forEach((p, i) => {
       const x = X(p.from), y = Y(p.peak);
-      if (x > xAt(MAX_M)) return;
+      if (x > xAt(spanM)) return;
       ctx.fillStyle = i === hi ? "rgba(217,83,79,.9)" : grad;
       ctx.fillRect(x, y, Math.min(bw, W - pad.r - x), H - pad.b - y);
     });
@@ -633,7 +592,7 @@ export function bindTunnelPanel(tunnel, sendFrame) {
     ctx.fillStyle = "#8ea1b5";
     const ticks = 10;
     for (let g = 0; g <= ticks; g++) {
-      const m = MAX_M * g / ticks;
+      const m = spanM * g / ticks;
       const x = xAt(m);
       ctx.beginPath(); ctx.moveTo(x, H - pad.b); ctx.lineTo(x, H - pad.b + 4); ctx.stroke();
       ctx.fillText(String(m), Math.min(x - 4, W - pad.r - 12), H - pad.b + 17);

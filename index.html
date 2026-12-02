@@ -8,7 +8,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
 <link rel="apple-touch-icon" href="./assets/icon-192.png">
-<link rel="stylesheet" href="./src/app.css?v=51">
+<link rel="stylesheet" href="./src/app.css?v=52">
 </head>
 <body>
 
@@ -240,6 +240,7 @@
       <div class="tunPane" data-pane="spad" hidden>
         <div class="row" style="gap:6px;margin-bottom:8px">
           <button class="primary" id="bdTunSpad">扫光斑</button>
+          <button id="bdTunSpadT" title="行/列方向互换">转置</button>
           <span class="hint">6 行 + 4 列 + 全开，共 11 次；亮=能量高</span>
         </div>
         <div id="bdTunSpotView"></div>
@@ -254,9 +255,9 @@
           <button class="tunZoom" data-z="log-y">对数纵轴</button>
         </div>
         <div id="bdTunHistView"></div>
+        <div id="bdTunTable"></div>
+        <div id="bdTunPlot"></div>
       </div>
-      <div id="bdTunTable"></div>
-      <div id="bdTunPlot"></div>
     </section>
     <div class="echo-table" id="bdEchoTable" hidden>
       <table><thead><tr><th>帧</th><th>相对 ms</th><th>峰</th><th>距离 m</th><th>SNR</th><th>Engy</th><th>锁旗判定</th><th>采测 ms</th><th>实际经过阶段</th><th>回波来源</th><th>主扫档／结束原因</th><th title="S0 总批数；S1 命中批次 @ 进入 S1 时刻 + S1 用时（ms）">分段耗时</th></tr></thead><tbody id="bdEchoRows"></tbody></table>

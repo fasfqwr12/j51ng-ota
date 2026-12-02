@@ -1,7 +1,7 @@
 import { ECHO_READ, ECHO_DATA, createEchoReader } from "./echo_replay.mjs?v=12";
 import { bindEchoPanel } from "./echo_panel.mjs?v=12";
 import { DBG_TUN_APP, createTunnel } from "./dbg_tunnel.mjs?v=26";
-import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=40";
+import { bindTunnelPanel } from "./dbg_tunnel_panel.mjs?v=41";
 
 /* ============================================================
  * board.js —— 「测距板」tab：实时监控 + 下发
