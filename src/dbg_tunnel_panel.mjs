@@ -1,4 +1,4 @@
-import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY, CMD, cmdCommand } from "./dbg_tunnel.mjs?v=24";
+import { DBG_TUN_APP, openCommand, closeCommand, rawCommand, CAP_HIST, CAP_SWEEP_FINAL, RAW161_BYTES, MF, WHY, CMD, cmdCommand } from "./dbg_tunnel.mjs?v=25";
 
 /* 调试直通面板：按钮 + 文本日志 + 逐批表格 + 直方图原始字节。
  * 布局跟随既有「测距板」tab，不新开页面。 */

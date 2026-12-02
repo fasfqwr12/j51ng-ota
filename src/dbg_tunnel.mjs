@@ -34,7 +34,9 @@ export const FINAL_ID = 1;
 /* 免会话命令：一问一答 */
 export const CMD = { HIST: 0x01, SPAD: 0x02, INFO: 0x03 };
 export function cmdCommand(session, code) {
-  return makeFrame(T.CMD, session, 0, new Uint8Array([code & 0xff]));
+  /* 副板只转发认识的帧类型，0x1E 会被丢；借 HIST_REQ(0x18) 承载，
+   * 载荷 [0xEE][cmd][0][0]，设备端靠首字节 0xEE 区分。 */
+  return makeFrame(T.HIST_REQ, session, 0, new Uint8Array([0xee, code & 0xff, 0, 0]));
 }
 const MEAS_BYTES = 22, BATCH_HEADER = 2 + HB_BYTES;
 

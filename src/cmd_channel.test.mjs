@@ -2,11 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { T, CMD, makeFrame, createTunnel, cmdCommand } from "./dbg_tunnel.mjs";
 
-test("cmdCommand 生成 CMD 帧，载荷是命令码", () => {
+test("cmdCommand 借 HIST_REQ 承载，载荷 [0xEE][cmd][0][0]", () => {
   const f = cmdCommand(0x1234, CMD.SPAD);
-  assert.equal(f[4] & 0x0f, T.CMD);
-  assert.equal(f[9], 1);
-  assert.equal(f[10], 2);
+  assert.equal(f[4] & 0x0f, T.HIST_REQ);
+  assert.equal(f[9], 4);
+  assert.equal(f[10], 0xee);
+  assert.equal(f[11], 2);
 });
 
 test("SPAD 回包被解出 24 像素 x 6 字节", () => {
