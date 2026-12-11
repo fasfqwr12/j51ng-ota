@@ -460,8 +460,73 @@
 
   function setTail(t) { const e = $("up2Tail"); if (e) e.textContent = t; }
 
-  /* ---------- 一键升级 ---------- */
-  async function upgradeAll() {
+  /* ---------- 一键升级 / 测试回退 ---------- */
+  async function submitLocalImage(target, bin) {
+    const r = await post(`/api/ota?target=${target}`, bin);
+    if (!r.ok || !r.job_id) throw new Error(r.err || "提交失败");
+    const deadline = Date.now() + 330000; // 服务端 300s + 释放会话
+    while (Date.now() < deadline) {
+      await sleep(1500);
+      const res = await fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(`读取升级状态失败 HTTP ${res.status}`);
+      const st = await res.json();
+      if (st.job_id !== r.job_id) throw new Error("升级任务已变化，请扫描核对");
+      if (!st.running) {
+        if (st.ok !== true) throw new Error(st.stage || "设备未确认完成");
+        return st;
+      }
+    }
+    throw new Error("等待升级结束超时，请先扫描核对");
+  }
+
+  async function runTestPair(group) {
+    if (scanning || batchRunning || window.__J51NG_TUNNEL) return;
+    const plan = testPlan(group);
+    if (!plan?.length) { setTail("请先扫描两块板，核对为同一测试设备"); return; }
+    const images = testPairs[group];
+    const label = group === "previous" ? "回退" : "升级";
+    const mac = devId, address = scanAddress;
+    if (group === "previous" && !window.confirm(`设备 ${mac}：回退到 ${images.map((l) => `${nameOf(l.board_id)} ${versionOfImage(l)}`).join("、")}？\n先主控、后蓝牙板，蓝牙板写完会断开。`)) return;
+    batchRunning = true;
+    testExpectation = null;
+    render();
+    let next = "校验测试包", rescan = false, submitted = false;
+    try {
+      setTail("正在校验目标测试包…");
+      // 整组待写的文件先校验完，再开始刷任意一块，避免回退一半才发现缺包。
+      const bins = await Promise.all(plan.map(async ({ l }) => {
+        const r = await fetch(`./firmware/${l.file}`, { cache: "no-store", signal: AbortSignal.timeout(10000) });
+        if (!r.ok) throw new Error(`${l.file} HTTP ${r.status}`);
+        const bin = await r.arrayBuffer();
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bin));
+        const sha256 = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+        if (sha256 !== l.sha256) throw new Error(`${l.file} 校验不符`);
+        return bin;
+      }));
+      for (const [i, { b, l }] of plan.entries()) {
+        next = nameOf(b.id);
+        const st = await linkStatus();
+        if (!st?.ble?.connected || st.ble.address !== address || st.running || st.ble.busy || st.ble.operation)
+          throw new Error("连接已变化或设备忙，请重新扫描");
+        setTail(`[${i + 1}/${plan.length}] ${label} ${next} → ${versionOfImage(l)}…`);
+        submitted = true;
+        paintProgress(await submitLocalImage(b.id === 1 ? "S" : "M", bins[i]), true);
+      }
+      testExpectation = { mac, images, label };
+      rescan = plan[plan.length - 1].b.id !== 1;
+      setTail(rescan ? `${label}已写入，正在重新扫描核对…` : `${label}已写入，蓝牙板会断开；重新连接后扫描核对`);
+    } catch (e) {
+      setTail(`${label}中止（${next}）：${e.message}`);
+    } finally {
+      if (submitted) scanAddress = "";  // Re-read after any write or failed attempt.
+      batchRunning = false;
+      render();
+    }
+    if (rescan) { await sleep(1200); await scan(); }
+  }
+
+  async function upgradeAll(group = "current") {
+    if (testPairs || group === "previous") return runTestPair(group);
     /* 开跑先把进度卡清零，避免看到上一轮的残留数字 */
     const bar = $("bar"), pc = $("sPct"), pk = $("sPkt");
     if (bar) bar.style.width = "0%";
@@ -728,6 +793,10 @@
     const st = await linkStatus();
     if (!st) return;
     const busy = !!(st.running || (st.ble && st.ble.busy));
+    if (batchRunning) {
+      if (busy) paintProgress(st, false);
+      return;
+    }
     const p = st.progress;
     if (busy) {
       s_wasBusy = true;
