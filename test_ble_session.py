@@ -3,6 +3,8 @@ import asyncio
 import concurrent.futures
 import json
 from pathlib import Path
+import struct
+import zlib
 import tempfile
 import threading
 import time
@@ -28,6 +30,7 @@ class FakeHost:
         self.inbox = []
         self.raw_log = bytearray()
         self.closes = 0
+        self.mtu = 247
         self.connections = 0
         self._on_notify = None      # ble_session 会包一层收 notify，测试桩要有这个属性
         self.wr = None
@@ -45,6 +48,15 @@ class FakeHost:
 
 STATUS = dict(mode='app', meta_valid=True, hcrc_ok=True, size=42120,
               payload_crc=0xF6DDC8B4, fw_version=0x0606, capacity=102400)
+
+
+def sample(target):
+    raw = bytearray(520)
+    struct.pack_into('<IHH12sIIIHHHBB', raw, 0, 0x4154454D, 52, 2,
+        ('N2SE_'+target).encode(), zlib.crc32(raw[512:]), 8,
+        {'M':0x08002800,'S':0x01010000}[target], 1, 1, 512, 0, {'M':2,'S':1}[target])
+    struct.pack_into('<II', raw, 44, zlib.crc32(raw[:44]), 0x4D455441)
+    return bytes(raw)
 
 
 class SessionTests(unittest.TestCase):
@@ -81,6 +93,28 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(host.closes,0)
         state=self.session.call('disconnect')
         self.assertFalse(state['connected'])
+
+    def test_s_post_write_differs_only_after_done(self):
+        host=FakeHost()
+        host.wait_frames=AsyncMock(return_value=[(ota_ble_s.T_ACK,b'\0\0\0')])
+        bs=SimpleNamespace(host=host,last=dict(hw=1,maxpkt=1024,dual=4096),
+            handshake=AsyncMock(return_value=(0,'v1')),
+            query_status=AsyncMock(return_value=dict(STATUS,reset_pending=False)),
+            request=AsyncMock(return_value=b'\0'),send=AsyncMock())
+        args=SimpleNamespace(dry_run=False,scan_timeout=1,done_only=False,probe=False,
+            target='S',file='cli.bin',pkt=1024,window=1,gap=0,hs_timeout=1,
+            pm_timeout=1,ack_timeout=1,sha_timeout=1,done_timeout=1)
+        for web in (False,True):
+            if web: args.web_image=sample('S')
+            with self.subTest(web=web), patch.object(ota_ble_s,'BootS',return_value=bs), \
+                 patch.object(ota_ble_s,'load_image',return_value=sample('S')) as load, \
+                 patch.object(ota_ble_s,'reconnect_s_boot',AsyncMock(return_value=(0,'v1'))) as handoff, \
+                 patch.object(ota_ble_s,'wait_app_image',AsyncMock(return_value=True)) as verify:
+                self.assertTrue(asyncio.run(ota_ble_s.run(args,host=host,keep_connected=True)))
+                handoff.assert_awaited_once()
+                self.assertEqual(bs.request.await_args.args[2],0x0502)
+                self.assertEqual(verify.await_count,0 if web else 1)
+                self.assertEqual(load.call_count,0 if web else 1)
 
     def test_serialization_and_abort_cleanup(self):
         self.session.call('connect')
@@ -193,17 +227,29 @@ class SessionTests(unittest.TestCase):
                 return exc.code,json.load(exc)
         started=threading.Event(); seen=[]
         async def ota(args,host=None,keep_connected=False):
-            seen.append((args.target,Path(args.file),Path(args.file).read_bytes(),host))
+            seen.append((args.target,args.web_image,host))
             started.set()
             await asyncio.Event().wait()
         try:
             with patch.object(serve,'_native',self.session),patch.object(ota_ble_s,'run',ota):
+                for query, packet in [('',sample('M')), ('?target=X',sample('M')),
+                        ('?target=M&target=S',sample('M')), ('?target=S',sample('M')),
+                        ('?target=M',b'x'+sample('M')), ('?target=M',sample('M')[:-1]),
+                        ('?target=M',sample('M')+b'x'), ('?target=M',b'')]:
+                    with self.subTest(query=query,length=len(packet)):
+                        self.assertEqual(call('/api/ota'+query,packet)[0],400)
+                for off in (0,4,6,8,20,24,28,36,38,39,44,48,519):
+                    packet=bytearray(sample('M')); packet[off]^=1
+                    if off<44: struct.pack_into('<I',packet,44,zlib.crc32(packet[:44]))
+                    with self.subTest(field=off):
+                        self.assertEqual(call('/api/ota?target=M',packet)[0],400)
+                self.assertIsNone(self.session.host)
                 code,state=call('/api/connect',b'')
                 self.assertEqual(code,200);self.assertTrue(state['ble']['connected'])
-                self.assertEqual(call('/api/status')[1]['transport'],'native-ble-v1')
-                code,job=call('/api/ota?target=M',b'actual selected firmware')
+                self.assertEqual(call('/api/status')[1]['ota_policy'],2)
+                code,job=call('/api/ota?target=M',sample('M'))
                 self.assertEqual(code,200);self.assertTrue(started.wait(1))
-                self.assertEqual(call('/api/ota?target=M',b'other')[0],409)
+                self.assertEqual(call('/api/ota?target=M',sample('M'))[0],409)
                 self.assertEqual(call('/api/probe',b'')[0],409)
                 self.assertEqual(call('/api/abort?job_id=stale',b'')[0],409)
                 self.assertEqual(call('/api/abort?job_id='+job['job_id'],b'')[0],200)
@@ -211,9 +257,29 @@ class SessionTests(unittest.TestCase):
                 while serve._state['running'] and time.monotonic()<end:time.sleep(0.01)
                 self.assertFalse(serve._state['running'])
                 self.assertEqual(serve._state['stage'],'已中止')
-                self.assertEqual(seen[0][2],b'actual selected firmware')
-                self.assertIs(seen[0][3],self.session.host)
-                self.assertFalse(seen[0][1].exists())
+                self.assertEqual(seen[0][1],sample('M'))
+                self.assertIs(seen[0][2],self.session.host)
+
+                with tempfile.TemporaryDirectory() as tmp, patch.object(serve,'WEB',Path(tmp)):
+                    fw=Path(tmp)/'firmware'/'selected.bin'; fw.parent.mkdir()
+                    async def accept(args, **kwargs):
+                        fw.write_bytes(b'replaced')
+                        self.assertEqual(args.web_image,sample(args.target))
+                        return True
+                    with patch.object(ota_ble_s,'run',accept):
+                        for target in ('M','S'):
+                            fw.write_bytes(sample(target))
+                            path='/api/ota?target='+target+'&file=firmware/selected.bin'
+                            code,result=call(path,b'');self.assertEqual(code,200)
+                            until=time.monotonic()+2
+                            while serve._state['running'] and time.monotonic()<until:time.sleep(.01)
+                            self.assertEqual(call('/api/status')[1]['stage'],'已写入，待核对')
+                            self.assertEqual(call(path,b'')[0],400)
+                            lines=call('/api/log?since='+str(result['log_start']))[1]['lines']
+                            self.assertIn(result['job_id'],lines[0])
+                history='\n'.join(call('/api/log')[1]['lines'])
+                self.assertIn(job['job_id'],history)
+                self.assertIn('目标 S',history)
         finally:
             server.shutdown();server.server_close();thread.join(2)
 

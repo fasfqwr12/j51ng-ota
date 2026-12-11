@@ -876,7 +876,7 @@ async function loadFile(f){
   }catch(e){ log("固件解析失败："+e.message,"err"); }
 }
 function refreshGo(){
-  const busy=running || apiRunning || apiRemote || apiLinkBusy;
+  const busy=window.__otaPairBusy || running || apiRunning || apiRemote || apiLinkBusy;
   const linked=LOCAL_API ? apiBle.connected : !!(device && device.gatt.connected);
   $("btnGo").disabled=busy || !fw || !linked || (LOCAL_API && !apiAvailable);
   $("btnApiGo").hidden=true;
@@ -1348,12 +1348,13 @@ async function stopUpgrade(){
   abort=true; log("已请求中止…","dim");
 }
 async function apiUpgrade(){
-  if(!LOCAL_API || !fw || running || apiRunning || apiRemote || apiLinkBusy || !apiAvailable) return;
+  if(window.__otaPairBusy || !LOCAL_API || !fw || running || apiRunning || apiRemote || apiLinkBusy || !apiAvailable) return;
   const image=fw.slice(), selectedTarget=target;
   apiRunning=true; refreshGo();
   try{
     if(selectedTarget==="S") validateLocalImage(image, selectedTarget);
     const state=await apiRequest("/api/status");
+    if(state.ota_policy !== 2) throw new Error("本地服务策略不兼容，请重启 8787 服务后再写入");
     if(state.running) throw new Error("已有服务端任务在跑");
     // Invalidate every pending browser connection before the native client starts.
     __userDisc=true; __cancelled=true; __session++;
@@ -1363,22 +1364,27 @@ async function apiUpgrade(){
     $("sPkt").textContent="0/0"; $("sSpd").textContent="0"; $("sRtx").textContent="0";
     $("tConn").textContent="--"; $("tHs").textContent="--";
     $("tData").textContent="--"; $("tAll").textContent="--";
+    if($("up2Actual")) $("up2Actual").textContent=`[1/1] 手动写入 ${selectedTarget} · ${$("kFile").textContent}`;
     log(`[API] 目标 ${selectedTarget} · ${image.length} B · ${$("kFile").textContent}`,"st");
     const j=await apiRequest("/api/ota?target="+selectedTarget,{
       method:"POST",headers:{"Content-Type":"application/octet-stream"},body:image
     });
     apiJobId=j.job_id;
-    let since=0;
+    let since=j.log_start;
+    if (!Number.isSafeInteger(since) || since < 0) since=(await apiRequest("/api/status")).log_start;
     for(;;){
       const st=await apiRequest("/api/status");
       if(st.job_id!==apiJobId) throw new Error("服务端任务已切换，请查看 API 日志");
-      const lg=await apiRequest("/api/log?since="+since);
-      for(const line of lg.lines || []) log("[API] "+line);
-      since=lg.total;
+      if (Number.isSafeInteger(since) && since >= 0) {
+        const lg=await apiRequest("/api/log?since="+since);
+        for(const line of lg.lines || []) log("[API] "+line);
+        since=lg.total;
+      }
       showApiProgress(st);
       if(!st.running){
-        log(`[API] ${st.stage} · 总耗时 ${st.elapsed} s`,st.ok?"ok":"err");
-        chip(st.stage,st.ok?"on":""); break;
+        const result = st.ok === true ? `${selectedTarget} 已写入；请手动${selectedTarget === "S" ? "重连并" : ""}扫描核对` : (st.stage || "写入未确认");
+        stage(result); log(`[API] ${result} · 总耗时 ${st.elapsed} s`,st.ok?"ok":"err");
+        chip(result,st.ok?"on":""); break;
       }
       await sleep(500);
     }

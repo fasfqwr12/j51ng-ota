@@ -67,10 +67,11 @@
       <button id="up2Go" disabled>一键升级</button>
       <button id="up2Back" hidden disabled>强制退回上一版</button>
     </div>
+    <div class="meta">实际执行步骤：<span id="up2Actual">尚未执行</span></div>
     <div class="meta" id="up2PairHint" hidden></div>
     <div class="meta">设备 ID（蓝牙板 MAC）：<span id="up2Dev">—</span></div>
     <div id="up2Table"></div>
-    <div class="hint">扫描只读，不会改任何东西；「一键升级」按 主控 → 蓝牙板 的顺序执行，蓝牙板放最后（它一升级连接就断）。</div>
+    <div class="hint">扫描只读，不会改任何东西；「一键升级」按 主控 → 蓝牙板 的顺序执行，S 写入前必须核对主控 M。S 写完后请手动重连并扫描；下方手动目标不影响一键计划。</div>
   </div>
 
   <div class="card">
@@ -101,7 +102,7 @@
   </div>
 
   <div class="card">
-    <div class="sec"><span class="n">5</span><h2>目标</h2><span class="tail" id="tailTarget">主控 M</span></div>
+    <div class="sec"><span class="n">5</span><h2>手动升级目标</h2><span class="tail" id="tailTarget">主控 M</span></div>
     <div class="seg" id="seg">
       <button data-t="M" class="on">主控 M</button>
       <button data-t="S">蓝牙板 S</button>

@@ -14,13 +14,13 @@ J51NG OTA 上位机 —— 带 API 的静态服务器（替换 python -m http.se
   1. ota_ble_s.py 只用只读查询（0x0610）判断设备在 APP 还是 Boot
   2. 目标 S 且设备在 APP：一次握手交班 -> 等复位 -> 重连确认 Boot -> 参数/数据/校验/完成
   3. 目标 M/R：留在 S APP 透传，蓝牙板不复位
-  4. 结果判定只认设备自己的应答：S 复位后再只读比对运行镜像 size/payload_crc
+  4. 结果判定只认设备自己的应答：0x0502 成功仅表示已写入，复位运行状态由用户另行核对
 
 调试用的 step_verify() 仍保留（pyocd 读 pc），但普通 /api/ota 不再调用它。
 """
 import concurrent.futures
 import json
-import struct, os, queue, re, subprocess, sys, tempfile, threading, time, traceback, uuid
+import struct, os, queue, re, subprocess, sys, threading, time, traceback, uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -52,6 +52,7 @@ _lock  = threading.Lock()
 _lines = []          # ["17:40:01  ...", ...]
 _state = {"running": False, "stage": "-", "ok": None, "t0": None,
           "job_id": None, "progress": None}
+_log_base = 0
 _task = None
 OTA_TIMEOUT_S = 300
 UPLOAD_MAX = 0x40000
@@ -117,13 +118,32 @@ def native_log(line):
                 elapsed=float(elapsed), speed=float(speed), retry=int(retry))
 
 
+def validate_image(target, raw):
+    from image_meta import scan_bytes, crc32
+    expected = {"M": ("N2SE_M", "GD32", 0x08002800),
+                "S": ("N2SE_S", "N32", 0x01010000)}
+    if target not in expected:
+        raise ValueError("必须显式指定 M 或 S")
+    m = scan_bytes(raw)
+    if not m or m["offset"] != 0 or raw[4:6] != b"\x34\x00":
+        raise ValueError("BIN 起始 META 格式或块 CRC 无效")
+    model, chip, base = expected[target]
+    if (raw[8:20] != model.encode().ljust(12, b"\0") or m["target"] != chip
+            or m["image_type"] != "APP" or m["load_addr"] != base or m["vector_offset"] != 0x200):
+        raise ValueError("META 型号/目标/APP/基址/向量偏移不匹配")
+    if m["img_size"] < 8 or len(raw) != 0x200 + m["img_size"] or len(raw) > UPLOAD_MAX:
+        raise ValueError("BIN 完整长度与 META 不匹配")
+    if crc32(raw[0x200:]) != m["app_crc"]:
+        raise ValueError("BIN payload CRC 不匹配")
+
+
 def resolve_firmware(value):
     p = Path(value)
     if not p.is_absolute():
         p = WEB / p
     p = p.resolve()
     p.relative_to((WEB / "firmware").resolve())
-    if not p.is_file() or p.suffix.lower() not in (".bin", ".hex"):
+    if not p.is_file() or p.suffix.lower() != ".bin":
         raise ValueError("固件不存在或格式不支持")
     return p
 
@@ -143,12 +163,14 @@ def request_abort(job_id=None):
     return True
 
 def log(msg, tag=""):
+    global _log_base
     ts = time.strftime("%H:%M:%S")
     line = f"{ts}  {msg}" + (f"  [{tag}]" if tag else "")
     with _lock:
         _lines.append(line)
         if len(_lines) > 4000:
             del _lines[:1000]
+            _log_base += 1000
     print(line, flush=True)
 
 def set_stage(s, ok=None):
@@ -254,16 +276,16 @@ def step_verify(max_s=120):
         time.sleep(3)
     return last or "未知", None, int(time.time() - t0)
 
-def job(target, fw, task, temporary=False):
+def job(target, fw, task):
     try:
         set_stage("OTA")
-        log(f"目标 {target} · pkt=128 / window=8 / gap=4 ms")
+        log(f"任务 {task['id']} · 目标 {target} · pkt=128 / window=8 / gap=4 ms")
         ok = step_ota(target, fw, task)
         if task["cancel"].is_set():
             set_stage("已中止", False)
         elif ok:
-            log("客户端已确认升级结果", "ok")
-            set_stage("通过", True)
+            log("设备已确认写入；运行镜像待核对", "ok")
+            set_stage("已写入，待核对", True)
         else:
             set_stage("失败:OTA", False)
     except Exception:
@@ -273,8 +295,6 @@ def job(target, fw, task, temporary=False):
             log("异常：\n" + traceback.format_exc(), "err")
             set_stage("异常", False)
     finally:
-        if temporary:
-            Path(fw).unlink(missing_ok=True)
         with _lock:
             _state["finished"] = time.time()
             _state["running"] = False
@@ -314,9 +334,9 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path == "/api/status":
             ble = native_snapshot()
             with _lock:
-                return self._json({**_state, "transport": "native-ble-v1", "ble": ble,
+                return self._json({**_state, "transport": "native-ble-v1", "ota_policy": 2, "ble": ble,
                                    "elapsed": round((_state.get("finished") or time.time()) - _state["t0"], 1) if _state["t0"] else 0,
-                                   "lines": len(_lines)})
+                                   "lines": _log_base + len(_lines)})
         if u.path == "/api/rx":
             since = int(parse_qs(u.query).get("since", ["0"])[0])
             try:
@@ -340,13 +360,13 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path == "/api/log":
             since = int(parse_qs(u.query).get("since", ["0"])[0])
             with _lock:
-                return self._json({"total": len(_lines), "lines": _lines[since:]})
+                return self._json({"total": _log_base + len(_lines), "lines": _lines[max(0, since - _log_base):]})
         return super().do_GET()
 
     def do_POST(self):
-        global _task, _link_busy
+        global _task, _link_busy, _log_base
         u = urlparse(self.path)
-        q = parse_qs(u.query)
+        q = parse_qs(u.query, keep_blank_values=True)
         if u.path in ("/api/connect", "/api/disconnect", "/api/probe", "/api/fault"):
             with _lock:
                 if _state["running"] or _link_busy:
@@ -379,41 +399,34 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path == "/api/manifest":
             return self._json({"ok": True, "items": scan_firmware()})
         if u.path == "/api/ota":
-            temporary = False
-            fw = None
             try:
-                target = q.get("target", ["S"])[0]
-                if target not in ("M", "S"):
-                    raise ValueError("仅支持 M、S 目标")
+                if q.get("target") not in (["M"], ["S"]):
+                    raise ValueError("必须显式指定唯一 M 或 S 目标")
+                target = q["target"][0]
                 length = int(self.headers.get("Content-Length", "0"))
                 if length < 0 or length > UPLOAD_MAX:
                     raise ValueError("固件大小超限")
-                if length:
+                if length and "file" not in q:
                     raw = self.rfile.read(length)
                     if len(raw) != length:
                         raise ValueError("固件上传不完整")
-                    # The page uploads its parsed bytes; never reuse an older library pick.
-                    with tempfile.NamedTemporaryFile(suffix=".bin", prefix="j51ng_ota_", delete=False) as out:
-                        out.write(raw)
-                        fw = Path(out.name)
-                    temporary = True
+                elif not length and len(q.get("file", [])) == 1:
+                    with resolve_firmware(q["file"][0]).open("rb") as src:
+                        raw = src.read(UPLOAD_MAX + 1)
                 else:
-                    fw = resolve_firmware(q.get("file", ["firmware/S_app_latest.bin"])[0])
+                    raise ValueError("必须且只能提供一个 BIN 来源")
+                validate_image(target, raw)
                 with _lock:
                     if _state["running"] or _link_busy:
-                        if temporary:
-                            fw.unlink(missing_ok=True)
                         return self._json({"ok": False, "err": "已有任务在跑"}, 409)
                     task = {"id": uuid.uuid4().hex, "cancel": threading.Event(), "future": None}
                     _task = task
-                    _lines.clear()
+                    log_start = _log_base + len(_lines)
                     _state.update(running=True, stage="启动", ok=None, t0=time.time(),
                                   finished=None, job_id=task["id"], target=target, progress=None)
-                threading.Thread(target=job, args=(target, fw, task, temporary), daemon=True).start()
-                return self._json({"ok": True, "job_id": task["id"], "target": target})
+                threading.Thread(target=job, args=(target, raw, task), daemon=True).start()
+                return self._json({"ok": True, "job_id": task["id"], "target": target, "log_start": log_start})
             except (ValueError, OSError) as exc:
-                if temporary and fw:
-                    fw.unlink(missing_ok=True)
                 return self._json({"ok": False, "err": str(exc)}, 400)
         if u.path == "/api/abort":
             try:
@@ -425,6 +438,7 @@ class Handler(SimpleHTTPRequestHandler):
             with _lock:
                 if _state["running"]:
                     return self._json({"ok": False, "err": "升级中不能清空任务日志"}, 409)
+                _log_base += len(_lines)
                 _lines.clear()
             return self._json({"ok": True})
         return self._json({"ok": False, "err": "unknown"}, 404)

@@ -180,7 +180,7 @@ class NativeBleSession:
             host.inbox.clear()
             host.asm.buf.clear()
             args = SimpleNamespace(dry_run=False, probe=False, done_only=False,
-                target=target, file=str(firmware), go=True, svc=None, wr=None, nf=None,
+                target=target, web_image=firmware, go=True, svc=None, wr=None, nf=None,
                 chunk=241, pkt=128, window=8, gap=4.0, scan_timeout=6.0,
                 hs_timeout=5.0, pm_timeout=10.0, ack_timeout=8.0,
                 sha_timeout=90.0, done_timeout=3.0)

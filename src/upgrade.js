@@ -265,13 +265,13 @@
     const info = new Map();
     for (const p of await askAll(0x20, ids.map((id) => [id]), 0x21, 2200)) {
       const bid = p[0];
-      if (bid >= 1 && bid <= 8 && !info.has(bid)) info.set(bid, p);
+      if (p.length >= 12 && bid >= 1 && bid <= 8 && !info.has(bid)) info.set(bid, p);
     }
     /* 这一轮没回来的单独补发一次，不让一次丢帧变成"这块板不存在" */
     for (const id of ids) {
       if (info.has(id)) continue;
       const d = await ask(0x20, [id], 0x21, 2000, 1);
-      if (d) info.set(id, d);
+      if (d?.length >= 12 && d[0] === id) info.set(id, d);
     }
     /* 型号同样走流水线 */
     const alive = ids.filter((id) => info.has(id));
@@ -284,7 +284,7 @@
       for (const id of alive) {
         if (mods.has(id)) continue;
         const m = await ask(0x22, [id], 0x23, 1500, 1);
-        if (m) mods.set(id, m);
+        if (m && m[0] === id) mods.set(id, m);
       }
     }
 
@@ -307,6 +307,8 @@
   /* ---------- 在线库 ---------- */
   async function loadLib() {
     if (IS_LOCAL) {
+      if (batchRunning) return;
+      testPairs = null;
       const r = await fetch(API + "/api/manifest", { cache: "no-store" });
       const j = await r.json();
       lib = (j.items || []).filter((x) => x.imgtype === 0);   /* 只比 APP 镜像 */
@@ -445,12 +447,14 @@
     const back = $("up2Back"), hint = $("up2PairHint");
     if (back) { back.hidden = !testPairs; back.disabled = batchRunning || scanning || !testPlan("previous")?.length; }
     if (hint) {
-      hint.hidden = !testPairs;
+      hint.hidden = !IS_LOCAL && !testPairs;
+      if (!testPairs && IS_LOCAL) hint.textContent = "未加载受校验配对清单，本机正式库仅供对照，禁止一键写入。";
       if (testPairs) hint.textContent = `OTA 测试组：新版 ${testPairs.current.map(versionOfImage).join(" / ")}，上一版 ${testPairs.previous.map(versionOfImage).join(" / ")}（M / S）`;
     }
     const btn = $("up2Go");
     if (btn) {
-      btn.disabled = batchRunning || scanning || need === 0;
+      btn.disabled = batchRunning || scanning || need === 0 || (IS_LOCAL && !testPairs);
+      btn.title = IS_LOCAL && !testPairs ? "本机缺少受校验配对清单，已禁止一键写入" : "";
       btn.textContent = need ? `一键升级（${need} 块）` : "一键升级";
     }
     const idEl = $("up2Dev");
@@ -487,10 +491,11 @@
     const label = group === "previous" ? "回退" : "升级";
     const mac = devId, address = scanAddress;
     if (group === "previous" && !window.confirm(`设备 ${mac}：回退到 ${images.map((l) => `${nameOf(l.board_id)} ${versionOfImage(l)}`).join("、")}？\n先主控、后蓝牙板，蓝牙板写完会断开。`)) return;
-    batchRunning = true;
+    batchRunning = true; window.__otaPairBusy = true;
     testExpectation = null;
     render();
-    let next = "校验测试包", rescan = false, submitted = false;
+    $("up2Actual").textContent = "";
+    let next = "校验测试包", submitted = false;
     try {
       setTail("正在校验目标测试包…");
       // 整组待写的文件先校验完，再开始刷任意一块，避免回退一半才发现缺包。
@@ -503,30 +508,47 @@
         if (sha256 !== l.sha256) throw new Error(`${l.file} 校验不符`);
         return bin;
       }));
-      for (const [i, { b, l }] of plan.entries()) {
-        next = nameOf(b.id);
+      const guard = async () => {
         const st = await linkStatus();
-        if (!st?.ble?.connected || st.ble.address !== address || st.running || st.ble.busy || st.ble.operation)
+        if (st?.ota_policy !== 2) throw new Error("本地服务策略不兼容，请重启 8787 服务");
+        if (!st.ble?.connected || st.ble.address !== address || st.running || st.ble.busy || st.ble.operation)
           throw new Error("连接已变化或设备忙，请重新扫描");
-        setTail(`[${i + 1}/${plan.length}] ${label} ${next} → ${versionOfImage(l)}…`);
-        submitted = true;
-        paintProgress(await submitLocalImage(b.id === 1 ? "S" : "M", bins[i]), true);
+      };
+      for (const [step, [id]] of testTargets.entries()) {
+        const i = plan.findIndex(x => x.b.id === id), l = images.find(x => x.board_id === id);
+        next = nameOf(id); await guard();
+        const action = i < 0 ? "跳过写入" : "写入";
+        const detail = `[${step+1}/2] ${next} · ${action} ${versionOfImage(l)}`;
+        $("up2Actual").textContent += (step ? " → " : "") + detail;
+        setTail(detail);
+        if (i >= 0) {
+          submitted = true;
+          paintProgress(await submitLocalImage(id === 1 ? "S" : "M", bins[i]), true);
+        }
+        if (id === 2) {
+          await guard(); setTail("核对主控 M：读取 APP 身份…");
+          const d = await ask(0x20,[id],0x21,2000,1);
+          if (!d || d.length < 12 || d[0] !== id) throw new Error("M 版本应答缺失或板号不符");
+          const m = await ask(0x22,[id],0x23,1500,1);
+          if (new DataView(d.buffer,d.byteOffset,d.byteLength).getUint32(8,true) !== l.size || !m || m[0] !== id || !matchesImage(boardFrom(id,d,m),l)) throw new Error("M 板号、型号、APP、版本、CRC 或大小不符；停止后续写入");
+          $("up2Actual").textContent += "（M 已核对）";
+        }
       }
       testExpectation = { mac, images, label };
-      rescan = plan[plan.length - 1].b.id !== 1;
-      setTail(rescan ? `${label}已写入，正在重新扫描核对…` : `${label}已写入，蓝牙板会断开；重新连接后扫描核对`);
+      setTail(plan.some(x=>x.b.id===1) ? `${label}已写入；蓝牙板待手动重新连接后扫描核对` : "M 已核对，S 跳过写入；请手动扫描核对整机");
     } catch (e) {
       setTail(`${label}中止（${next}）：${e.message}`);
     } finally {
       if (submitted) scanAddress = "";  // Re-read after any write or failed attempt.
-      batchRunning = false;
+      batchRunning = false; window.__otaPairBusy = false;
       render();
     }
-    if (rescan) { await sleep(1200); await scan(); }
+
   }
 
   async function upgradeAll(group = "current") {
     if (testPairs || group === "previous") return runTestPair(group);
+    if (IS_LOCAL) { setTail("本机正式库尚无受校验的配对清单，禁止一键写入"); return; }
     /* 开跑先把进度卡清零，避免看到上一轮的残留数字 */
     const bar = $("bar"), pc = $("sPct"), pk = $("sPkt");
     if (bar) bar.style.width = "0%";
@@ -544,19 +566,7 @@
       const target = b.id === 1 ? "S" : "M";
       setTail(`[${i + 1}/${list.length}] 正在升级 ${nameOf(b.id)} → ${verOf(l.fw_major, l.fw_minor)} …`);
       try {
-        if (IS_LOCAL) {
-          const bin = await (await fetch(`/firmware/${l.file}`)).arrayBuffer();
-          const r = await post(`/api/ota?target=${target}`, bin);
-          if (!r.ok) throw new Error(r.err || "提交失败");
-          for (;;) {
-            await sleep(1500);
-            const st = await (await fetch("/api/status", { cache: "no-store" })).json();
-            if (!st.running) {
-              if (st.stage && String(st.stage).indexOf("通过") < 0 && !st.ok) throw new Error(st.stage);
-              break;
-            }
-          }
-        } else {
+        {
           /* 公网：交给页面自带的 OTA 流程（同样是 BLE 直连，含握手/窗口/断链重连） */
           if (!window.ota || !window.ota.start) throw new Error("页面 OTA 模块未加载");
           await window.ota.useUrl(`./firmware/${l.file}?t=` + Date.now());
@@ -572,9 +582,7 @@
       }
       if (b.id === 1) { setTail("蓝牙板已升级，连接会断开，请重新连接后再扫描"); return; }
     }
-    setTail("全部完成，重新扫描核对…");
-    await sleep(1200);
-    await scan();
+    setTail("写入结束，请手动扫描核对");
   }
 
 
@@ -709,27 +717,7 @@
     $("up2Go")?.addEventListener("click", () => upgradeAll());
     $("up2Back")?.addEventListener("click", () => upgradeAll("previous"));
 
-    /* 用户只要"连接 + 对比"：连上就自动扫一次，页面打开时已连接也直接扫 */
-    $("btnConn")?.addEventListener("click", () => {
-      let n = 0;
-      const timer = setInterval(async () => {
-        n++;
-        try {
-          const st = await linkStatus();
-          if (st && st.ble && st.ble.connected) { clearInterval(timer); setTimeout(scan, 1500); }
-        } catch (e) { /* 连接期间接口可能短暂不可用，忽略 */ }
-        if (n > 25) clearInterval(timer);
-      }, 800);
-    });
-
-    (async () => {
-      try {
-        const st = await linkStatus();
-        if (st && st.ble && st.ble.connected) { await loadLib(); scan(); return; }
-      } catch (e) { /* 后端没起也不影响页面 */ }
-      render();
-      loadLib();
-    })();
+    render(); loadLib().catch(e => setTail(e.message));
 
     /* 文件/元数据一被写入就立刻重画右栏，不用等轮询 */
     ["kMeta", "kFile", "kSize"].forEach((id) => {
@@ -743,7 +731,7 @@
   }
 
   /* ---------- 升级状态监听：进行中有进度、结束有明确结果 ---------- */
-  let s_wasBusy = false;
+  let s_wasBusy = false, watchedJob = null;
   let s_toastTimer = 0;
 
   function toast(text, kind, ms) {
@@ -774,16 +762,13 @@
     if (ts && st.stage) ts.textContent = st.stage;
     if (ta && st.elapsed !== undefined) ta.textContent = st.elapsed + " s";
     if (!p || !p.total) {
-      if (finished && bar) {
-        bar.style.width = "100%";
-        if (pc) pc.textContent = "100.0%";
-      }
+      /* No packet counters were reported. */
       return;
     }
-    const pct = finished ? 100 : Math.min(100, 100 * p.done / p.total);
+    const pct = Math.min(100, 100 * p.done / p.total);
     if (bar) bar.style.width = pct + "%";
     if (pc) pc.textContent = pct.toFixed(1) + "%";
-    if (pk) pk.textContent = `${finished ? p.total : p.done}/${p.total}`;
+    if (pk) pk.textContent = `${p.done}/${p.total}`;
     if (sp) sp.textContent = Math.round(p.speed).toLocaleString();
     if (rt) rt.textContent = p.retry;
     if (td) td.textContent = p.elapsed.toFixed(1) + " s";
@@ -792,14 +777,14 @@
   async function watchOta() {
     const st = await linkStatus();
     if (!st) return;
-    const busy = !!(st.running || (st.ble && st.ble.busy));
+    const busy = st.running === true;
     if (batchRunning) {
       if (busy) paintProgress(st, false);
       return;
     }
     const p = st.progress;
     if (busy) {
-      s_wasBusy = true;
+      watchedJob = st.job_id; s_wasBusy = true;
       paintProgress(st, false);
       if (p && p.total) toast(`升级中 ${Math.min(100, 100 * p.done / p.total).toFixed(1)}%　${p.done}/${p.total} 包`, "");
       else toast("升级进行中，请不要断开…", "");
@@ -808,12 +793,11 @@
     }
     if (s_wasBusy) {
       s_wasBusy = false;
-      const ok = st.ok === undefined ? true : !!st.ok;
+      if (IS_LOCAL && (!watchedJob || st.job_id !== watchedJob)) return;
+      const ok = st.ok === true;
       paintProgress(st, ok);
-      toast(ok ? "升级完成，正在重新扫描核对…" : "升级结束（未确认成功），重新扫描看看", ok ? "ok" : "err", 6000);
-      setTail(ok ? "升级完成" : "升级未确认");
-      await sleep(2000);
-      if (st.ble && st.ble.connected) scan(); else render();
+      toast(ok ? "已写入，请手动重连并扫描核对" : "升级结束（未确认成功），重新扫描看看", ok ? "ok" : "err", 6000);
+      setTail(ok ? "已写入，待手动扫描核对" : "升级未确认");
     }
   }
   setInterval(watchOta, 1200);

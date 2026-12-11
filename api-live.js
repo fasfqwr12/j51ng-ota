@@ -57,7 +57,7 @@
   btnHide.onclick = () => { box.style.display = "none"; tab.style.display = "block"; };
   tab.onclick = () => { box.style.display = "flex"; tab.style.display = "none"; };
 
-  let since = 0, first = true, lastStage = "", jLastJob=null;
+  let since = 0, first = true, lastStage = "";
 
   function color(line) {
     if (line.includes("✅") || line.includes("通过")) return "#79e08c";
@@ -70,11 +70,10 @@
   async function poll() {
     try {
       const st = await (await fetch("/api/status", { cache: "no-store" })).json();
-      if (jLastJob !== st.job_id) { jLastJob=st.job_id; since=0; body.textContent=""; }
-      const tag = st.running ? (st.stage + " …") : (st.ok === true ? "通过" : (st.ok === false ? st.stage : "空闲"));
+      const tag = st.running ? (st.stage + " …") : (st.ok !== null ? st.stage : "空闲");
       if (tag !== lastStage) {
         stage.textContent = tag;
-        stage.style.background = st.ok === true ? "#1c4a2a" : (st.ok === false ? "#4a1c1c" : "#1d3b57");
+        stage.style.background = st.ok === true ? "#5a4718" : (st.ok === false ? "#4a1c1c" : "#1d3b57");
         lastStage = tag;
       }
       if (first) {
