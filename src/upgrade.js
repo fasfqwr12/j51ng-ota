@@ -173,7 +173,7 @@
 
   /* 单块板重试：只重读这一行，不用整轮重扫 */
   async function retryOne(id) {
-    if (scanning) return;
+    if (scanning || batchRunning) return;
     setTail(`重试 板卡 ${id} …`);
     const d = await ask(0x20, [id], 0x21, 2000, 1);
     if (!d) { setTail(`板卡 ${id} 仍然无应答`); return; }
@@ -202,7 +202,7 @@
      * 调试帧排不上队，界面就会一直停在"正在发送"。 */
     if (window.__J51NG_TUNNEL) { setTail("调试直通中，已暂停扫板卡"); return; }
 
-    if (scanning) return;
+    if (scanning || batchRunning) return;
     scanning = true;
     const btn = $("up2Scan");
     if (btn) { btn.disabled = true; btn.classList.add("scanning"); btn.textContent = "扫描中…"; }
@@ -210,16 +210,19 @@
     catch (e) { setTail(`扫描失败：${e.message}`); render(); }
     finally {
       scanning = false;
+      render();
       if (btn) { btn.disabled = false; btn.classList.remove("scanning"); btn.textContent = "扫描设备"; }
     }
   }
   async function scanOnce() {
+    scanAddress = "";
     if (IS_LOCAL) {
       try {
         const st = await (await fetch("/api/status", { cache: "no-store" })).json();
         if (!st.ble || !st.ble.connected) { setTail("蓝牙未连接，先点「连接蓝牙」"); return; }
         /* 升级/连接动作进行中绝不去抢链路，否则会把 OTA 数据流搅乱 */
         if (st.running || st.ble.busy || st.ble.operation) { setTail("设备忙（升级或连接中），先别扫描"); return; }
+        scanAddress = st.ble.address || "";
       } catch (e) { setTail("后端没起，先运行 serve.py"); return; }
     } else {
       if (!WB || !WB.connected()) { setTail("蓝牙未连接，先点「连接蓝牙」"); return; }
@@ -292,6 +295,12 @@
     }
     const left = boards.filter((b) => b.missing).length;
     setTail(`扫描完成：${boards.length} 块板` + (left ? `（${left} 块无应答，可点「重试」单独再读）` : ""));
+    if (testExpectation?.mac === devId) {
+      const e = testExpectation;
+      const mismatches = e.images.filter((l) => !matchesImage(boards.find((b) => b.id === l.board_id), l));
+      if (mismatches.length) setTail(`${e.label}待确认：${mismatches.map((l) => nameOf(l.board_id)).join("、")}的版本、CRC 或状态未对上，请重扫`);
+      else setTail(`${e.label}已核对：M / S 版本、CRC 和大小一致`);
+    }
     render();
   }
 
@@ -301,6 +310,8 @@
       const r = await fetch(API + "/api/manifest", { cache: "no-store" });
       const j = await r.json();
       lib = (j.items || []).filter((x) => x.imgtype === 0);   /* 只比 APP 镜像 */
+      try { await loadTestPairs(); }
+      catch (e) { setTail(e.message); }
     } else {
       /* 静态站：直接读仓库里和 bin 一起发布的 firmware/index.json */
       const r = await fetch("./firmware/index.json?t=" + Date.now(), { cache: "no-store" });
@@ -430,10 +441,16 @@
       });
     }
 
-    const need = boards.filter((b) => verdict(b).need).length;
+    const need = testPairs ? (testPlan("current")?.length || 0) : boards.filter((b) => verdict(b).need).length;
+    const back = $("up2Back"), hint = $("up2PairHint");
+    if (back) { back.hidden = !testPairs; back.disabled = batchRunning || scanning || !testPlan("previous")?.length; }
+    if (hint) {
+      hint.hidden = !testPairs;
+      if (testPairs) hint.textContent = `OTA 测试组：新版 ${testPairs.current.map(versionOfImage).join(" / ")}，上一版 ${testPairs.previous.map(versionOfImage).join(" / ")}（M / S）`;
+    }
     const btn = $("up2Go");
     if (btn) {
-      btn.disabled = need === 0;
+      btn.disabled = batchRunning || scanning || need === 0;
       btn.textContent = need ? `一键升级（${need} 块）` : "一键升级";
     }
     const idEl = $("up2Dev");
@@ -625,6 +642,7 @@
     $("up2Scan")?.addEventListener("click", () => scan());
     $("up2Lib")?.addEventListener("click", () => loadLib());
     $("up2Go")?.addEventListener("click", () => upgradeAll());
+    $("up2Back")?.addEventListener("click", () => upgradeAll("previous"));
 
     /* 用户只要"连接 + 对比"：连上就自动扫一次，页面打开时已连接也直接扫 */
     $("btnConn")?.addEventListener("click", () => {
