@@ -1,0 +1,54 @@
+{
+  "previous": [
+    {
+      "file": "ota_test/m_app_previous.bin",
+      "board_id": 2,
+      "model": "N2SE_M",
+      "imgtype": 0,
+      "fw_major": 1,
+      "fw_minor": 160,
+      "app_crc": "0x5D1A17CC",
+      "app_crc_u32": 1561991116,
+      "size": 108544,
+      "sha256": "3fa036d690374f30008f4896d304e3b2d6f10abac34ac6b1c1e2b4e41a7a53e0"
+    },
+    {
+      "file": "ota_test/s_app_previous.bin",
+      "board_id": 1,
+      "model": "N2SE_S",
+      "imgtype": 0,
+      "fw_major": 1,
+      "fw_minor": 27,
+      "app_crc": "0xA7286FB1",
+      "app_crc_u32": 2804445105,
+      "size": 57132,
+      "sha256": "0d792dd26beec1a69a82e54090c2c405b737d8f7a594b2550169a5b629ec95eb"
+    }
+  ],
+  "current": [
+    {
+      "file": "ota_test/m_app_current.bin",
+      "board_id": 2,
+      "model": "N2SE_M",
+      "imgtype": 0,
+      "fw_major": 1,
+      "fw_minor": 161,
+      "app_crc": "0x7637440F",
+      "app_crc_u32": 1983333391,
+      "size": 108544,
+      "sha256": "92ff70ae9d5282cc4305d301fee53543215c3baf4d56103a8acc51afcce264b4"
+    },
+    {
+      "file": "ota_test/s_app_current.bin",
+      "board_id": 1,
+      "model": "N2SE_S",
+      "imgtype": 0,
+      "fw_major": 1,
+      "fw_minor": 28,
+      "app_crc": "0x8C053C72",
+      "app_crc_u32": 2349153394,
+      "size": 57132,
+      "sha256": "cbcdae694b23b97b86504c45520c0f15f4e445bb776cc1bad23686487e4efbc0"
+    }
+  ]
+}
