@@ -65,7 +65,9 @@
       <button class="primary" id="up2Scan">扫描设备</button>
       <button id="up2Lib">刷新在线库</button>
       <button id="up2Go" disabled>一键升级</button>
+      <button id="up2Back" hidden disabled>强制退回上一版</button>
     </div>
+    <div class="meta" id="up2PairHint" hidden></div>
     <div class="meta">设备 ID（蓝牙板 MAC）：<span id="up2Dev">—</span></div>
     <div id="up2Table"></div>
     <div class="hint">扫描只读，不会改任何东西；「一键升级」按 主控 → 蓝牙板 的顺序执行，蓝牙板放最后（它一升级连接就断）。</div>
@@ -344,7 +346,7 @@
     <script type="module" src="./src/app.js?v=88"></script>
 <script type="module" src="./src/board.js?v=60"></script>
 <script type="module" src="./src/rod.js?v=2"></script>
-<script type="module" src="./src/upgrade.js?v=14"></script>
+<script type="module" src="./src/upgrade.js?v=15"></script>
 <script src="./api-live.js?v=4"></script>
 </body>
 </html>

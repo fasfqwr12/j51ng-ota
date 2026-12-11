@@ -327,9 +327,56 @@
     render();
   }
 
-  /* 设备板卡 ↔ 库条目：用 board_id（= META_TARGET）配对 */
+  /* 测试包不进入正式库。只有回环地址提供显式的新/旧两组。 */
+  let testPairs = null, testExpectation = null, scanAddress = "", batchRunning = false;
+  const testTargets = [[2, "m", "N2SE_M"], [1, "s", "N2SE_S"]];
+  const versionOfImage = (l) => verOf(l.fw_major, l.fw_minor);
+  const modelOfBoard = (b) => String(b?.model || "").trim().toUpperCase();
+
+  function matchesImage(b, image) {
+    return b && !b.missing && b.stage === 1 && modelOfBoard(b) === image.model &&
+      b.fw === versionOfImage(image) && b.crc === image.app_crc_u32 && b.size === image.size;
+  }
+
+  async function loadTestPairs() {
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return;
+    const r = await fetch("./firmware/ota_test/index.json", { cache: "no-store" });
+    if (r.status === 404) return;
+    if (!r.ok) throw new Error(`OTA 测试库读取失败 HTTP ${r.status}`);
+    const pairs = await r.json();
+    for (const [id, code, model] of testTargets) {
+      const image = (group) => pairs[group]?.find((l) => l.board_id === id);
+      for (const group of ["previous", "current"]) {
+        const l = image(group);
+        if (!l || l.file !== `ota_test/${code}_app_${group}.bin` || l.model !== model ||
+            l.imgtype !== 0 || !l.size || !l.app_crc_u32 || !/^[0-9a-f]{64}$/.test(l.sha256)) {
+          throw new Error(`OTA 测试库缺少或不匹配：${code.toUpperCase()} ${group}`);
+        }
+      }
+      if (image("previous").app_crc_u32 === image("current").app_crc_u32 ||
+          image("previous").fw_major * 256 + image("previous").fw_minor >=
+          image("current").fw_major * 256 + image("current").fw_minor) throw new Error("OTA 测试库前后版本无差异");
+    }
+    testPairs = pairs;
+  }
+
+  function testPlan(group) {
+    if (!testPairs || !scanAddress || !devId) return null;
+    const plan = [];
+    for (const [id, , model] of testTargets) {
+      const b = boards.find((x) => x.id === id);
+      const l = testPairs[group].find((x) => x.board_id === id);
+      if (!b || b.missing || b.stage !== 1 || modelOfBoard(b) !== model || !b.crc || !b.size) return null;
+      if (group === "previous" && !["current", "previous"].some((g) =>
+        matchesImage(b, testPairs[g].find((x) => x.board_id === id)))) return null;
+      if (!matchesImage(b, l)) plan.push({ b, l });
+    }
+    return plan;
+  }
+
+  /* 设备板卡 ↔ 库条目：本机测试配对加载后，一键升级固定用新版。 */
   function libFor(id) {
-    return lib.find((x) => x.board_id === id) || null;
+    return (testPairs?.current || lib).find((x) => x.board_id === id) || null;
   }
 
   function verdict(b) {
